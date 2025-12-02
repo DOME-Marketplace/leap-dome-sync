@@ -32,7 +32,7 @@ export function mapToProductSpecificationPayload(leapProduct) {
           description: prop.label || prop.tooltip || "",
           productSpecCharacteristicValue: options.map((opt, idx) => ({
             isDefault: idx === 0 || opt.isDefault === true,
-            value: opt.value ?? opt.label,
+            value: opt.label ?? opt.value,
             unitOfMeasure: opt.unitOfMeasure || undefined
           }))
         });
@@ -231,16 +231,12 @@ export function mapToProductSpecificationPatch(leapProduct, domeId, relatedParty
 
       if (prop.type === "input") {
         const charId = `urn:ngsi-ld:characteristic:${generateUUID()}`;
-        const options = Array.isArray(prop.options) ? prop.options : [];
 
+        // For PATCH, only include id, name, description (no productSpecCharacteristicValue)
         productSpecCharacteristics.push({
           id: charId,
           name: prop.name || prop.code || "Unknown",
-          description: prop.label || prop.tooltip || "",
-          productSpecCharacteristicValue: options.map((opt, idx) => ({
-            isDefault: idx === 0 || opt.isDefault === true,
-            value: opt.value ?? opt.label
-          }))
+          description: prop.label || prop.tooltip || ""
         });
       }
     }
@@ -263,36 +259,22 @@ export function mapToProductSpecificationPatch(leapProduct, domeId, relatedParty
     }
   }
 
-  // Build relatedParty
-  const relatedParties = [];
-  if (relatedPartyId) {
-    relatedParties.push({
-      id: relatedPartyId,
-      role: "Owner",
-      "@referredType": ""
-    });
-  }
-
   return {
-    id: domeId,
-    href: domeId,
+    // id: domeId,
+    // href: domeId,
     brand: vendorName,
     description: productData.description || "",
-    isBundle: false,
-    lastUpdate: timestamp,
     lifecycleStatus: "Launched",
     name: productData.title || productData.name || "Unknown",
     productNumber: productData.sku || productData.codice || "",
     version: "0.1",
     attachment: attachments,
-    bundledProductSpecification: [],
     productSpecCharacteristic: productSpecCharacteristics,
-    relatedParty: relatedParties,
     resourceSpecification: [],
     serviceSpecification: [],
-    validFor: {
-      startDateTime: timestamp
-    }
+    // validFor: {
+    //   startDateTime: timestamp
+    // }
   };
 }
 
@@ -332,6 +314,73 @@ export function mapToProductOfferingPricePatch(leapProduct, domeOfferingId, prod
       },
       taxRate: 22 // Default VAT; adjust as needed
     },
+    validFor: {
+      startDateTime: timestamp
+    }
+  };
+}
+
+/**
+ * Generic mapping: Leap product → Dome productOffering PATCH payload
+ * Updates an existing productOffering with name, description, version, categories, terms, and validFor
+ */
+export function mapToProductOfferingPatch(leapProduct, domeOfferingId, priceId) {
+  if (!leapProduct || !domeOfferingId) {
+    throw new Error("leapProduct and domeOfferingId are required for mapToProductOfferingPatch");
+  }
+
+  const timestamp = new Date().toISOString();
+  const productData = leapProduct.data ?? leapProduct;
+
+  // Build categories from env (same logic as POST)
+  let categories = [];
+  const envCatsRaw = process.env.DOME_CATEGORIES || process.env.DOME_CATEGORIES_JSON;
+  if (envCatsRaw) {
+    if (envCatsRaw.trim().startsWith("[")) {
+      try {
+        const parsed = JSON.parse(envCatsRaw);
+        if (Array.isArray(parsed)) {
+          categories = parsed.map((it) => {
+            if (typeof it === "string") {
+              return { id: `urn:ngsi-ld:category:${it}`, href: `urn:ngsi-ld:category:${it}` };
+            }
+            if (it && it.id) return { id: it.id, href: it.href ?? it.id, name: it.name };
+            return null;
+          }).filter(Boolean);
+        }
+      } catch (e) {
+        console.warn("Failed to parse DOME_CATEGORIES JSON from env:", e.message);
+        categories = [];
+      }
+    } else {
+      const parts = envCatsRaw.split(",").map(s => s.trim()).filter(Boolean);
+      categories = parts.map((uuid) => ({ id: `urn:ngsi-ld:category:${uuid}`, href: `urn:ngsi-ld:category:${uuid}` }));
+    }
+  } else {
+    if (productData.category_id) {
+      categories = [{ id: productData.category_id, name: productData.codice || "Product" }];
+    }
+  }
+
+  // Build productOfferingPrice reference (if provided)
+  const productOfferingPrices = priceId
+    ? [{ id: priceId, href: priceId }]
+    : [];
+
+  // Return PATCH payload with updatable fields
+  return {
+    name: productData.title || productData.name || "Unknown",
+    description: productData.description || "",
+    lifecycleStatus: "Launched",
+    version: "0.1",
+    category: categories,
+    productOfferingPrice: productOfferingPrices,
+    productOfferingTerm: [
+      {
+        description: "standard",
+        name: "Agreement"
+      }
+    ],
     validFor: {
       startDateTime: timestamp
     }

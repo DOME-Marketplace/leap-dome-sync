@@ -46,7 +46,7 @@ if (!schedulerEnabled) {
   // Avvia scheduler
   initScheduler();
 
-  const port = process.env.PORT || 3000;
+  const port = process.env.CONTROL_API_PORT || 3000;
   app.listen(port, () => {
     console.log(`Market sync running on port ${port}`);
   });

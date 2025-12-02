@@ -30,7 +30,8 @@ export function initializeSchema() {
     CREATE TABLE IF NOT EXISTS product_mappings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       leap_id TEXT NOT NULL UNIQUE,
-      dome_id TEXT,
+      dome_specification_id TEXT,
+      dome_offering_id TEXT,
       last_updated DATETIME DEFAULT CURRENT_TIMESTAMP,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -42,30 +43,78 @@ export function initializeSchema() {
     ON product_mappings(leap_id);
   `);
 
-  // Crea indice su dome_id per ricerche veloci
+  // Crea indice su dome_specification_id per ricerche veloci
   database.exec(`
-    CREATE INDEX IF NOT EXISTS idx_product_mappings_dome_id 
-    ON product_mappings(dome_id);
+    CREATE INDEX IF NOT EXISTS idx_product_mappings_dome_spec_id 
+    ON product_mappings(dome_specification_id);
+  `);
+
+  // Crea indice su dome_offering_id per ricerche veloci
+  database.exec(`
+    CREATE INDEX IF NOT EXISTS idx_product_mappings_dome_offering_id 
+    ON product_mappings(dome_offering_id);
   `);
 
   console.log("✓ Schema database inizializzato");
 }
 
 /**
- * Salva o aggiorna una mappatura leap_id -> dome_id
+ * Salva il dome_specification_id per un prodotto Leap
+ * Usato immediatamente dopo la creazione della productSpecification su Dome
  */
-export function saveMapping(leapId, domeId) {
+export function saveDomeSpecificationId(leapId, domeSpecificationId) {
   const database = getDB();
 
   const stmt = database.prepare(`
-    INSERT INTO product_mappings (leap_id, dome_id, last_updated)
+    INSERT INTO product_mappings (leap_id, dome_specification_id, last_updated)
     VALUES (?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(leap_id) DO UPDATE SET
-      dome_id = excluded.dome_id,
+      dome_specification_id = excluded.dome_specification_id,
       last_updated = CURRENT_TIMESTAMP
   `);
 
-  const result = stmt.run(leapId, domeId);
+  const result = stmt.run(leapId, domeSpecificationId);
+  closeDB();
+  return result;
+}
+
+/**
+ * Salva il dome_offering_id per un prodotto Leap
+ * Usato dopo la creazione della productOffering su Dome
+ */
+export function saveDomeOfferingId(leapId, domeOfferingId) {
+  const database = getDB();
+
+  const stmt = database.prepare(`
+    INSERT INTO product_mappings (leap_id, dome_offering_id, last_updated)
+    VALUES (?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(leap_id) DO UPDATE SET
+      dome_offering_id = excluded.dome_offering_id,
+      last_updated = CURRENT_TIMESTAMP
+  `);
+
+  const result = stmt.run(leapId, domeOfferingId);
+  closeDB();
+  return result;
+}
+
+/**
+ * Salva o aggiorna una mappatura completa (leap_id -> dome_specification_id e dome_offering_id)
+ * Se uno dei dome ID non è fornito, rimane NULL
+ */
+export function saveMapping(leapId, domeSpecificationId = null, domeOfferingId = null) {
+  const database = getDB();
+
+  const stmt = database.prepare(`
+    INSERT INTO product_mappings (leap_id, dome_specification_id, dome_offering_id, last_updated)
+    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(leap_id) DO UPDATE SET
+      dome_specification_id = COALESCE(excluded.dome_specification_id, dome_specification_id),
+      dome_offering_id = COALESCE(excluded.dome_offering_id, dome_offering_id),
+      last_updated = CURRENT_TIMESTAMP
+  `);
+
+  const result = stmt.run(leapId, domeSpecificationId, domeOfferingId);
   closeDB();
   return result;
 }
@@ -84,16 +133,29 @@ export function getMappingByLeapId(leapId) {
 }
 
 /**
- * Recupera una mappatura per dome_id
+ * Recupera una mappatura per dome_offering_id
  */
-export function getMappingByDomeId(domeId) {
+export function getMappingByDomeOfferingId(domeOfferingId) {
   const database = getDB();
 
   const stmt = database.prepare(`
-    SELECT * FROM product_mappings WHERE dome_id = ?
+    SELECT * FROM product_mappings WHERE dome_offering_id = ?
   `);
 
-  return stmt.get(domeId);
+  return stmt.get(domeOfferingId);
+}
+
+/**
+ * Recupera una mappatura per dome_specification_id
+ */
+export function getMappingByDomeSpecificationId(domeSpecificationId) {
+  const database = getDB();
+
+  const stmt = database.prepare(`
+    SELECT * FROM product_mappings WHERE dome_specification_id = ?
+  `);
+
+  return stmt.get(domeSpecificationId);
 }
 
 /**
@@ -110,13 +172,13 @@ export function getAllMappings() {
 }
 
 /**
- * Recupera mappature non completate (senza dome_id)
+ * Recupera mappature non completate (senza dome_offering_id)
  */
 export function getUnmappedProducts() {
   const database = getDB();
 
   const stmt = database.prepare(`
-    SELECT * FROM product_mappings WHERE dome_id IS NULL
+    SELECT * FROM product_mappings WHERE dome_offering_id IS NULL
   `);
 
   return stmt.all();

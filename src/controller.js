@@ -1,7 +1,7 @@
 import { getLeapProducts } from "./services/leapMarketApi.js";
 import { getDomeProductOfferings, postDomeProduct, postDomeProductOffering, postProductOfferingPrice, patchProductSpecification, patchProductOffering } from "./services/domeMarketApi.js";
-import { mapToProductSpecificationPayload, mapToProductOfferingPayload, mapToProductSpecificationPatch, mapToProductOfferingPricePatch } from "./transformer.js";
-import { saveMapping, initializeSchema, getMappingByLeapId } from "./services/database.js";
+import { mapToProductSpecificationPayload, mapToProductOfferingPayload, mapToProductSpecificationPatch, mapToProductOfferingPricePatch, mapToProductOfferingPatch } from "./transformer.js";
+import { saveMapping, saveDomeSpecificationId, saveDomeOfferingId, initializeSchema, getMappingByLeapId } from "./services/database.js";
 
 /**
  * Crea mappa dei prodotti Dome per id (per lookup veloce)
@@ -82,31 +82,44 @@ export async function runSync() {
     try {
       // Recupera mapping attuale da DB
       const existingMapping = getMappingByLeapId(p.id);
-      const existingDomeId = existingMapping?.dome_id;
+      const existingDomeOfferingId = existingMapping?.dome_offering_id;
+      const existingDomeSpecId = existingMapping?.dome_specification_id;
 
-      let domeId = existingDomeId;
-      let specId = null;
+      let domeOfferingId = existingDomeOfferingId;
+      let domeSpecId = existingDomeSpecId;
       let specError = null;
       let offeringError = null;
 
-      // Se dome_id esiste → UPDATE: PATCH spec + PATCH offering
-      if (existingDomeId) {
-        console.log(`  ℹ Prodotto ${p.id} già mappato su Dome (${existingDomeId}), eseguendo PATCH...`);
+      // Se dome_offering_id esiste → UPDATE: PATCH spec + PATCH offering
+      if (existingDomeOfferingId) {
+        console.log(`  ℹ Prodotto ${p.id} già mappato su Dome (spec=${existingDomeSpecId}, offering=${existingDomeOfferingId}), eseguendo PATCH...`);
 
         try {
           // PATCH productSpecification
-          const specPayload = mapToProductSpecificationPatch(p, existingDomeId, process.env.DOME_COMPANY_ID);
-          const specResp = await patchProductSpecification(existingDomeId, specPayload);
+          const specPayload = mapToProductSpecificationPatch(p, existingDomeSpecId, process.env.DOME_COMPANY_ID);
+          const specResp = await patchProductSpecification(existingDomeSpecId, specPayload);
           console.log(`  ✓ PATCH productSpecification per ${p.id}: successo`);
         } catch (err) {
           specError = err.message || err;
           console.warn(`  ⚠ PATCH productSpecification per ${p.id} fallito: ${specError}`);
         }
 
+        //TODO: verficare se i productOfferingPrice sono stati modificati, o aggiunti i rimossi, e fare POST di quelli nuovi e patch di quelli modificati.
+        // non credo si possa fare delete, ma togliamo il riferimento dall'oggetto productOffering se non più necessari
+        // try {
+        //   // PATCH productOfferingPrice (prezzo)
+        //   const pricePayload = mapToProductOfferingPricePatch(p, existingDomeOfferingId, existingDomeSpecId);
+        //   const priceResp = await patchProductOffering(existingDomeOfferingId, pricePayload);
+        //   console.log(`  ✓ PATCH productOfferingPrice per ${p.id}: successo`);
+        // } catch (err) {
+        //   offeringError = err.message || err;
+        //   console.warn(`  ⚠ PATCH productOfferingPrice per ${p.id} fallito: ${offeringError}`);
+        // }
+
         try {
-          // PATCH productOffering (price/info)
-          const offeringPayload = mapToProductOfferingPricePatch(p, existingDomeId, existingDomeId);
-          const offeringResp = await patchProductOffering(existingDomeId, offeringPayload);
+          // PATCH productOffering (info generali: name, description, categories, terms, validFor)
+          const offeringPayload = mapToProductOfferingPatch(p, existingDomeOfferingId);
+          const offeringResp = await patchProductOffering(existingDomeOfferingId, offeringPayload);
           console.log(`  ✓ PATCH productOffering per ${p.id}: successo`);
         } catch (err) {
           offeringError = err.message || err;
@@ -116,7 +129,8 @@ export async function runSync() {
         results.push({
           leap_id: p.id,
           status: specError || offeringError ? "partial" : "ok",
-          dome_id: domeId,
+          dome_specification_id: domeSpecId,
+          dome_offering_id: domeOfferingId,
           operation: "PATCH",
           specError,
           offeringError
@@ -125,21 +139,24 @@ export async function runSync() {
         console.log(`✓ Prodotto ${p.id} aggiornato su Dome (PATCH)`);
 
       } else {
-        // Se dome_id non esiste → CREATE: POST spec, ricevi spec ID, poi POST offering con ref a spec
+        // Se dome_offering_id non esiste → CREATE: POST spec, ricevi spec ID, poi POST offering con ref a spec
         console.log(`  ℹ Prodotto Leap ${p.id} nuovo: POST productSpecification...`);
 
         try {
           // Step 4a: POST productSpecification (senza id/href)
           const specPayload = mapToProductSpecificationPayload(p);
           const specResp = await postDomeProduct(specPayload);  // Nota: riusiamo postDomeProduct per spec
-          specId = specResp?.id ?? specResp?.data?.id;
+          domeSpecId = specResp?.id ?? specResp?.data?.id;
           
-          if (!specId) {
+          if (!domeSpecId) {
             throw new Error("No specId returned from productSpecification POST");
           }
 
-          console.log(`  ✓ POST productSpecification per ${p.id}: ricevuto specId ${specId}`);
-
+          console.log(`  ✓ POST productSpecification per ${p.id}: ricevuto specId ${domeSpecId}`);
+          
+          // Salva il dome_specification_id nel database (mapping progressivo)
+          saveDomeSpecificationId(p.id, domeSpecId);
+          console.log(`  └─ Salvato dome_specification_id nel DB: ${domeSpecId}`);
 
           // Step 4b: Creazione productOfferingPrice (necessario prima del productOffering)
           // Payload provvisorio/standard per ora
@@ -163,26 +180,27 @@ export async function runSync() {
           }
 
           // Step 4c: POST productOffering (con riferimento alla spec e al productOfferingPrice appena creato)
-          const offeringPayload = mapToProductOfferingPayload(p, specId, specResp?.href ?? specId, createdPrice?.id);
+          const offeringPayload = mapToProductOfferingPayload(p, domeSpecId, specResp?.href ?? domeSpecId, createdPrice?.id);
 
           const offeringResp = await postDomeProductOffering(offeringPayload);
-          domeId = offeringResp?.id ?? offeringResp?.data?.id;
+          domeOfferingId = offeringResp?.id ?? offeringResp?.data?.id;
 
-          if (!domeId) {
-            throw new Error("No domeId returned from productOffering POST");
+          if (!domeOfferingId) {
+            throw new Error("No domeOfferingId returned from productOffering POST");
           }
 
-          console.log(`  ✓ POST productOffering per ${p.id}: ricevuto domeId ${domeId}`);
+          console.log(`  ✓ POST productOffering per ${p.id}: ricevuto domeOfferingId ${domeOfferingId}`);
 
-          // Aggiorna la mappatura nel database
-          saveMapping(p.id, domeId);
-          console.log(`  └─ Mappatura salvata: leap_id=${p.id}, dome_id=${domeId}`);
+          // Aggiorna la mappatura nel database con il dome_offering_id (mapping progressivo completato)
+          saveDomeOfferingId(p.id, domeOfferingId);
+          console.log(`  └─ Salvato dome_offering_id nel DB: ${domeOfferingId}`);
+          console.log(`  └─ Mappatura completa: leap_id=${p.id}, dome_specification_id=${domeSpecId}, dome_offering_id=${domeOfferingId}`);
 
           results.push({
             leap_id: p.id,
             status: "ok",
-            dome_id: domeId,
-            spec_id: specId,
+            dome_specification_id: domeSpecId,
+            dome_offering_id: domeOfferingId,
             operation: "POST",
             domeMarketResponse: offeringResp
           });
@@ -196,9 +214,9 @@ export async function runSync() {
             leap_id: p.id,
             status: "error",
             error: postErr.message,
-            spec_id: specId,
+            dome_specification_id: domeSpecId,
             operation: "POST",
-            dome_id: null
+            dome_offering_id: null
           });
         }
       }

@@ -208,8 +208,21 @@ export async function patchProductSpecification(specHref, payload) {
   if (!base || !specHref) throw new Error("Missing base URL or specHref for patchProductSpecification");
 
   const url = `${base}/productSpecification/${specHref}`;
+  const hdrs = buildHeaders(true);
+  
   try {
-  const res = await axios.patch(url, payload, { headers: buildHeaders(true) });
+    // Log URL, headers and payload before doing the PATCH
+    try {
+      console.log("PATCH to Dome URL (productSpecification):", url);
+      console.log("PATCH headers:", JSON.stringify(hdrs, null, 2));
+      console.log("PATCH payload (productSpecification):", JSON.stringify(payload, null, 2));
+    } catch (logErr) {
+      console.log("PATCH to Dome URL (productSpecification):", url);
+      console.log("PATCH headers:", hdrs);
+      console.log("PATCH payload (productSpecification):", payload);
+    }
+
+    const res = await axios.patch(url, payload, { headers: hdrs });
     return res.data;
   } catch (e) {
     console.error(`Errore PATCH productSpecification ${specHref}:`, e?.response?.data || e.message || e);
