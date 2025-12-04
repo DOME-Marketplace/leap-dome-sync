@@ -231,12 +231,18 @@ export function mapToProductSpecificationPatch(leapProduct, domeId, relatedParty
 
       if (prop.type === "input") {
         const charId = `urn:ngsi-ld:characteristic:${generateUUID()}`;
+        const options = Array.isArray(prop.options) ? prop.options : [];
 
-        // For PATCH, only include id, name, description (no productSpecCharacteristicValue)
+        // For PATCH, include NUOVE caratteristiche (con ID diverso) che includono i productSpecCharacteristicValue
+        // Questo bypass il vincolo di non modificabilità creando nuove caratteristiche vs modificare le vecchie
         productSpecCharacteristics.push({
           id: charId,
           name: prop.name || prop.code || "Unknown",
-          description: prop.label || prop.tooltip || ""
+          description: prop.label || prop.tooltip || "",
+          productSpecCharacteristicValue: options.map((opt, idx) => ({
+            isDefault: idx === 0 || opt.isDefault === true,
+            value: opt.value ?? opt.label
+          }))
         });
       }
     }
@@ -279,12 +285,13 @@ export function mapToProductSpecificationPatch(leapProduct, domeId, relatedParty
 }
 
 /**
- * Generic mapping: Leap product → Dome productOfferingPrice PATCH payload
- * Extracts pricing information from Leap product for updating existing offering
+ * Generic mapping: Leap product → Dome productOfferingPrice POST payload (NEW price)
+ * Extracts pricing information from Leap product for creating a new offering price
+ * Used when: 1) Initial product creation OR 2) Updating existing offering (creates new price to bypass immutability)
  */
-export function mapToProductOfferingPricePatch(leapProduct, domeOfferingId, productSpecId) {
-  if (!leapProduct || !domeOfferingId) {
-    throw new Error("leapProduct and domeOfferingId are required for mapToProductOfferingPricePatch");
+export function mapToNewProductOfferingPricePayload(leapProduct, domeOfferingId, productSpecId) {
+  if (!leapProduct) {
+    throw new Error("leapProduct is required for mapToNewProductOfferingPricePayload");
   }
 
   const timestamp = new Date().toISOString();

@@ -1,6 +1,6 @@
 import { getLeapProducts } from "./services/leapMarketApi.js";
 import { getDomeProductOfferings, postDomeProduct, postDomeProductOffering, postProductOfferingPrice, patchProductSpecification, patchProductOffering } from "./services/domeMarketApi.js";
-import { mapToProductSpecificationPayload, mapToProductOfferingPayload, mapToProductSpecificationPatch, mapToProductOfferingPricePatch, mapToProductOfferingPatch } from "./transformer.js";
+import { mapToProductSpecificationPayload, mapToProductOfferingPayload, mapToProductSpecificationPatch, mapToNewProductOfferingPricePayload, mapToProductOfferingPatch } from "./transformer.js";
 import { saveMapping, saveDomeSpecificationId, saveDomeOfferingId, initializeSchema, getMappingByLeapId } from "./services/database.js";
 
 /**
@@ -90,8 +90,17 @@ export async function runSync() {
       let specError = null;
       let offeringError = null;
 
-      // Se dome_offering_id esiste → UPDATE: PATCH spec + PATCH offering
-      if (existingDomeOfferingId) {
+      // Verifica se l'offering mappato esiste ancora tra quelli letti da Dome
+      let offeringStillExists = false;
+      if (existingDomeOfferingId && domeOfferings.length > 0) {
+        offeringStillExists = domeOfferings.some(item => {
+          const offering = item?.offering ?? item;
+          return offering?.id === existingDomeOfferingId;
+        });
+      }
+
+      // Se dome_offering_id esiste E l'offering esiste ancora su Dome → UPDATE: PATCH spec + POST nuovi price + PATCH offering
+      if (existingDomeOfferingId && offeringStillExists) {
         console.log(`  ℹ Prodotto ${p.id} già mappato su Dome (spec=${existingDomeSpecId}, offering=${existingDomeOfferingId}), eseguendo PATCH...`);
 
         try {
@@ -104,21 +113,34 @@ export async function runSync() {
           console.warn(`  ⚠ PATCH productSpecification per ${p.id} fallito: ${specError}`);
         }
 
-        //TODO: verficare se i productOfferingPrice sono stati modificati, o aggiunti i rimossi, e fare POST di quelli nuovi e patch di quelli modificati.
-        // non credo si possa fare delete, ma togliamo il riferimento dall'oggetto productOffering se non più necessari
-        // try {
-        //   // PATCH productOfferingPrice (prezzo)
-        //   const pricePayload = mapToProductOfferingPricePatch(p, existingDomeOfferingId, existingDomeSpecId);
-        //   const priceResp = await patchProductOffering(existingDomeOfferingId, pricePayload);
-        //   console.log(`  ✓ PATCH productOfferingPrice per ${p.id}: successo`);
-        // } catch (err) {
-        //   offeringError = err.message || err;
-        //   console.warn(`  ⚠ PATCH productOfferingPrice per ${p.id} fallito: ${offeringError}`);
-        // }
+        // POST nuovi productOfferingPrice (stratgia: crea nuovi price per bypassa immutabilità)
+        // e aggiungi i riferimenti al PATCH dell'offering
+        // Payload: modello custom "contact us" standard
+        let newPriceId = null;
+        try {
+          const pricePayload = {
+            name: "Contact us",
+            isBundle: true,
+            description: "Please contact us at networking@top-ix.org.\nWe will define a custom solution and create a commercial offer tailored for your needs.",
+            lifecycleStatus: "Active",
+            bundledPopRelationship: [],
+            priceType: "custom"
+          };
+          const priceResp = await postProductOfferingPrice(pricePayload);
+          newPriceId = priceResp?.id ?? priceResp?.data?.id;
+          if (newPriceId) {
+            console.log(`  ✓ POST nuovi productOfferingPrice per ${p.id}: ricevuto priceId ${newPriceId}`);
+          } else {
+            console.warn(`  ⚠ POST productOfferingPrice per ${p.id}: nessun ID ritornato`);
+          }
+        } catch (err) {
+          console.warn(`  ⚠ POST productOfferingPrice per ${p.id} fallito: ${err.message || err}. Continuando con PATCH offering...`);
+        }
 
         try {
           // PATCH productOffering (info generali: name, description, categories, terms, validFor)
-          const offeringPayload = mapToProductOfferingPatch(p, existingDomeOfferingId);
+          // Se è stato creato un nuovo price, includiamo il suo riferimento
+          const offeringPayload = mapToProductOfferingPatch(p, existingDomeOfferingId, newPriceId);
           const offeringResp = await patchProductOffering(existingDomeOfferingId, offeringPayload);
           console.log(`  ✓ PATCH productOffering per ${p.id}: successo`);
         } catch (err) {
@@ -139,8 +161,12 @@ export async function runSync() {
         console.log(`✓ Prodotto ${p.id} aggiornato su Dome (PATCH)`);
 
       } else {
-        // Se dome_offering_id non esiste → CREATE: POST spec, ricevi spec ID, poi POST offering con ref a spec
-        console.log(`  ℹ Prodotto Leap ${p.id} nuovo: POST productSpecification...`);
+        // Se dome_offering_id non esiste OU l'offering è stato rimosso da Dome → CREATE: POST spec, ricevi spec ID, poi POST offering con ref a spec
+        if (existingDomeOfferingId && !offeringStillExists) {
+          console.log(`  ⚠ Prodotto ${p.id} mappato su DB ma offering rimosso da Dome (offering=${existingDomeOfferingId}). Ricreazione...`);
+        } else {
+          console.log(`  ℹ Prodotto Leap ${p.id} nuovo: POST productSpecification...`);
+        }
 
         try {
           // Step 4a: POST productSpecification (senza id/href)
@@ -159,9 +185,7 @@ export async function runSync() {
           console.log(`  └─ Salvato dome_specification_id nel DB: ${domeSpecId}`);
 
           // Step 4b: Creazione productOfferingPrice (necessario prima del productOffering)
-          // Payload provvisorio/standard per ora
-          // TODO: estrarre dal prodotto Leap quando sarà disponibile il pricing "custom"
-          // TODO: aggiungere altri tipi di pricing da Leap e lasciare il "custom" come fallback o come ultima scelta da mettere sempre
+          // Payload: modello custom "contact us" standard
           const pricePayload = {
             name: "Contact us",
             isBundle: true,

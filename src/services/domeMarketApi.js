@@ -1,54 +1,5 @@
-/**
- * Post a productOffering su Dome
- * POST {{BaseURL}}/catalog/catalog/{{CatalogURI}}/productOffering
- */
-export async function postDomeProductOffering(productOffering) {
-  const base = process.env.DOME_MARKET_URL;
-  const catalogId = process.env.DOME_CATALOG_ID;
-  if (!base || !catalogId) throw new Error("DOME_MARKET_URL o DOME_CATALOG_ID non configurati");
-  const url = `${base}/catalog/${catalogId}/productOffering`;
-  const hdrs = buildHeaders(true, false);
-  try {
-    console.log("POST to Dome URL (productOffering):", url);
-    console.log("POST headers:", JSON.stringify(hdrs, null, 2));
-    console.log("POST payload (productOffering):", JSON.stringify(productOffering, null, 2));
-  } catch (logErr) {
-    console.log("POST to Dome URL (productOffering):", url);
-    console.log("POST headers:", hdrs);
-    console.log("POST payload (productOffering):", productOffering);
-  }
-  const res = await axios.post(url, productOffering, { headers: hdrs });
-  return res.data;
-}
-
-/**
- * POST productOfferingPrice su Dome
- * POST {{BaseURL}}/productOfferingPrice
- */
-export async function postProductOfferingPrice(pricePayload) {
-  const base = process.env.DOME_MARKET_URL;
-  if (!base) throw new Error("DOME_MARKET_URL non configurato");
-  const url = `${base}/productOfferingPrice`;
-  const hdrs = buildHeaders(true, false);
-  try {
-    try {
-      console.log("POST to Dome URL (productOfferingPrice):", url);
-      console.log("POST headers:", JSON.stringify(hdrs, null, 2));
-      console.log("POST payload (productOfferingPrice):", JSON.stringify(pricePayload, null, 2));
-    } catch (logErr) {
-      console.log("POST to Dome URL (productOfferingPrice):", url);
-      console.log("POST headers:", hdrs);
-      console.log("POST payload (productOfferingPrice):", pricePayload);
-    }
-
-    const res = await axios.post(url, pricePayload, { headers: hdrs });
-    return res.data;
-  } catch (e) {
-    console.error("Errore POST productOfferingPrice:", e?.response?.data || e.message || e);
-    throw e;
-  }
-}
 import axios from "axios";
+import { getValidToken } from "./tokenManager.js";
 
 // Base header used in all requests
 // const BASE_HEADERS = { "X-Inertia": "true" };
@@ -71,55 +22,99 @@ function buildHeaders(includeAuth = false, includeInertia = false) {
 }
 
 /**
- * Legge il catalogo prodotti da Dome
+ * Wrapper per POST/PATCH: assicura token valido prima della richiesta
+ * Se il token è scaduto, lo refresha automaticamente
  */
-export async function getDomeProducts() {
-  const url = process.env.DOME_MARKET_URL;
-
+async function withTokenRefresh(fn) {
   try {
-  const res = await axios.get(url, { headers: buildHeaders() });
-    const initialData = res?.data ?? {};
-    const props = initialData.props ?? {};
-    const domeProducts = props.products?.data ?? [];
-
-    console.log(`Dome: trovati ${domeProducts.length} prodotti nel catalogo`);
-    return domeProducts;
-
-  } catch (e) {
-    console.error("Errore GET Dome:", e.response?.data || e.message);
-    throw e;
+    return await fn();
+  } catch (err) {
+    // Se errore 401 (Unauthorized), refresha token e riprova
+    if (err?.response?.status === 401) {
+      console.log("⚠ Ricevuto 401 Unauthorized, tentativo di refresh token...");
+      try {
+        await getValidToken(); // Refresha il token
+        return await fn(); // Riprova con il nuovo token
+      } catch (refreshErr) {
+        console.error("✗ Refresh token fallito:", refreshErr.message);
+        throw refreshErr;
+      }
+    }
+    throw err;
   }
 }
 
 /**
- * Post un prodotto su Dome
+ * Post un prodotto su Dome (productSpecification)
  */
 export async function postDomeProduct(tmfProduct) {
   const url = process.env.DOME_MARKET_URL + "/productSpecification";
 
-  try {
-  // Build headers including authentication and organization
-  const hdrs = buildHeaders(true, false);
+  return withTokenRefresh(async () => {
+    // Build headers including authentication and organization
+    const hdrs = buildHeaders(true, false);
 
-  // Log payload, url and headers to help debugging before doing the POST
-  try {
-    console.log("POST to Dome URL:", url);
-    console.log("POST headers:", JSON.stringify(hdrs, null, 2));
-    console.log("POST payload (tmfProduct):", JSON.stringify(tmfProduct, null, 2));
-  } catch (logErr) {
-    // Defensive: if circular refs exist in payload, fallback to basic log
-    console.log("POST to Dome URL:", url);
-    console.log("POST headers:", hdrs);
-    console.log("POST payload (tmfProduct):", tmfProduct);
-  }
+    // Log payload, url and headers to help debugging before doing the POST
+    try {
+      console.log("POST to Dome URL:", url);
+      console.log("POST payload (tmfProduct):", JSON.stringify(tmfProduct, null, 2));
+    } catch (logErr) {
+      // Defensive: if circular refs exist in payload, fallback to basic log
+      console.log("POST to Dome URL:", url);
+      console.log("POST payload (tmfProduct):", tmfProduct);
+    }
 
-  const res = await axios.post(url, tmfProduct, { headers: hdrs });
+    const res = await axios.post(url, tmfProduct, { headers: hdrs });
     return res.data;
+  });
+}
 
-  } catch (e) {
-    console.error("Errore POST Dome:", e.response?.data || e.message);
-    throw e;
-  }
+/**
+ * POST productOfferingPrice su Dome
+ * POST {{BaseURL}}/productOfferingPrice
+ */
+export async function postProductOfferingPrice(pricePayload) {
+  const base = process.env.DOME_MARKET_URL;
+  if (!base) throw new Error("DOME_MARKET_URL non configurato");
+  const url = `${base}/productOfferingPrice`;
+
+  return withTokenRefresh(async () => {
+    const hdrs = buildHeaders(true, false);
+    try {
+      console.log("POST to Dome URL (productOfferingPrice):", url);
+      console.log("POST payload (productOfferingPrice):", JSON.stringify(pricePayload, null, 2));
+    } catch (logErr) {
+      console.log("POST to Dome URL (productOfferingPrice):", url);
+      console.log("POST payload (productOfferingPrice):", pricePayload);
+    }
+
+    const res = await axios.post(url, pricePayload, { headers: hdrs });
+    return res.data;
+  });
+}
+
+/**
+ * Post a productOffering su Dome
+ * POST {{BaseURL}}/catalog/{{CatalogID}}/productOffering
+ */
+export async function postDomeProductOffering(productOffering) {
+  const base = process.env.DOME_MARKET_URL;
+  const catalogId = process.env.DOME_CATALOG_ID;
+  if (!base || !catalogId) throw new Error("DOME_MARKET_URL o DOME_CATALOG_ID non configurati");
+  const url = `${base}/catalog/${catalogId}/productOffering`;
+
+  return withTokenRefresh(async () => {
+    const hdrs = buildHeaders(true, false);
+    try {
+      console.log("POST to Dome URL (productOffering):", url);
+      console.log("POST payload (productOffering):", JSON.stringify(productOffering, null, 2));
+    } catch (logErr) {
+      console.log("POST to Dome URL (productOffering):", url);
+      console.log("POST payload (productOffering):", productOffering);
+    }
+    const res = await axios.post(url, productOffering, { headers: hdrs });
+    return res.data;
+  });
 }
 
 /**
@@ -137,8 +132,8 @@ export async function getDomeProductOfferings({ lifecycleStatus = "Launched", li
 
   const url = `${base}/catalog/${catalogId}/productOffering?lifecycleStatus=${encodeURIComponent(lifecycleStatus)}&limit=${limit}&offset=${offset}`;
 
-  try {
-  const res = await axios.get(url, { headers: buildHeaders() });
+  return withTokenRefresh(async () => {
+    const res = await axios.get(url, { headers: buildHeaders() });
     const offerings = Array.isArray(res?.data) ? res.data : [];
     console.log(`Dome: trovati ${offerings.length} productOfferings (offset=${offset}, limit=${limit})`);
 
@@ -191,11 +186,7 @@ export async function getDomeProductOfferings({ lifecycleStatus = "Launched", li
     }));
 
     return enriched;
-
-  } catch (e) {
-    console.error("Errore fetching productOfferings:", e?.response?.data || e?.message || e);
-    throw e;
-  }
+  });
 }
 
 /**
@@ -208,10 +199,10 @@ export async function patchProductSpecification(specHref, payload) {
   if (!base || !specHref) throw new Error("Missing base URL or specHref for patchProductSpecification");
 
   const url = `${base}/productSpecification/${specHref}`;
-  const hdrs = buildHeaders(true);
-  
-  try {
-    // Log URL, headers and payload before doing the PATCH
+
+  return withTokenRefresh(async () => {
+    const hdrs = buildHeaders(true);
+    
     try {
       console.log("PATCH to Dome URL (productSpecification):", url);
       console.log("PATCH headers:", JSON.stringify(hdrs, null, 2));
@@ -224,10 +215,7 @@ export async function patchProductSpecification(specHref, payload) {
 
     const res = await axios.patch(url, payload, { headers: hdrs });
     return res.data;
-  } catch (e) {
-    console.error(`Errore PATCH productSpecification ${specHref}:`, e?.response?.data || e.message || e);
-    throw e;
-  }
+  });
 }
 
 /**
@@ -240,11 +228,17 @@ export async function patchProductOffering(offeringHref, payload) {
   if (!base || !offeringHref) throw new Error("Missing base URL or offeringHref for patchProductOffering");
 
   const url = `${base}/productOffering/${offeringHref}`;
-  try {
-  const res = await axios.patch(url, payload, { headers: buildHeaders(true) });
+
+  return withTokenRefresh(async () => {
+    const hdrs = buildHeaders(true);
+    try {
+      console.log("PATCH to Dome URL (productOffering):", url);
+      console.log("PATCH payload (productOffering):", JSON.stringify(payload, null, 2));
+    } catch (logErr) {
+      console.log("PATCH to Dome URL (productOffering):", url);
+      console.log("PATCH payload (productOffering):", payload);
+    }
+    const res = await axios.patch(url, payload, { headers: hdrs });
     return res.data;
-  } catch (e) {
-    console.error(`Errore PATCH productOffering ${offeringHref}:`, e?.response?.data || e.message || e);
-    throw e;
-  }
+  });
 }
