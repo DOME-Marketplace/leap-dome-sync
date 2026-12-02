@@ -5,7 +5,7 @@
   "type": "module",
   "main": "src/index.js",
   "scripts": {
-    "dev": "node --watch --inspect=0.0.0.0:9229 src/index.js",
+    "dev": "node --watch --inspect=127.0.0.1:9229 src/index.js",
     "start": "node src/index.js"
   },
   "dependencies": {

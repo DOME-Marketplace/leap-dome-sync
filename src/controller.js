@@ -45,6 +45,8 @@ export async function runSync() {
     syncState.lastError = null;
     return results;
   } catch (err) {
+    // Errori che interrompono l'intera sync (es. lettura Leap fallita)
+    logSyncError("sync", err);
     syncState.lastStatus = "error";
     syncState.lastError = err.message;
     throw err;

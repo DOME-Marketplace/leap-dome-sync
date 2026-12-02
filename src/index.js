@@ -1,9 +1,18 @@
+// Deve essere il primo import: alcuni moduli (database, errorLog) leggono
+// process.env al caricamento, quindi il .env va caricato prima di loro.
+import "dotenv/config";
 import express from "express";
-import dotenv from "dotenv";
 import { initScheduler } from "./scheduler.js";
 import { runSync, getSyncStatus, SyncInProgressError } from "./controller.js";
+import { validateEnv } from "./env.js";
 
-dotenv.config();
+const { errors: envErrors, warnings: envWarnings } = validateEnv();
+for (const w of envWarnings) console.warn(`⚠ Config: ${w}`);
+if (envErrors.length > 0) {
+  for (const e of envErrors) console.error(`✗ Config: ${e}`);
+  console.error("Configurazione non valida: servizio non avviato. Vedi .env.example.");
+  process.exit(1);
+}
 
 // Interpretazione semplice della variabile: consideriamo 'false' (case-insensitive)
 // come valore che disabilita scheduler e API (one-shot mode).

@@ -1,6 +1,34 @@
 import { randomUUID } from "node:crypto";
 
+// Base URL per le immagini Leap con path relativo (sovrascrivibile con DOME_IMAGE_BASE_URL)
 const DEFAULT_IMAGE_BASE_URL = "https://dome-marketplace-dev2.org/charging/media/assets/";
+
+const IMAGE_MIME_TYPES = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  avif: "image/avif"
+};
+
+/**
+ * MIME type dall'estensione del file (ignorando query string e fragment); default image/jpeg
+ */
+function getImageMimeType(imagePath) {
+  const ext = imagePath.split(/[?#]/)[0].split(".").pop().toLowerCase();
+  return IMAGE_MIME_TYPES[ext] ?? "image/jpeg";
+}
+
+/**
+ * URL assoluto dell'immagine: invariato se già http(s), altrimenti base URL + path
+ */
+function getImageUrl(imagePath) {
+  if (/^https?:\/\//i.test(imagePath)) return imagePath;
+  const base = process.env.DOME_IMAGE_BASE_URL || DEFAULT_IMAGE_BASE_URL;
+  return `${base.replace(/\/+$/, "")}/${imagePath.replace(/^\/+/, "")}`;
+}
 
 /**
  * Payload standard "Contact us" per productOfferingPrice (priceType custom)
@@ -53,9 +81,9 @@ function buildAttachments(productData) {
   return presentations
     .filter((pres) => pres.subtype === "image" && pres.image)
     .map((pres) => ({
-      attachmentType: "image/jpeg",
+      attachmentType: getImageMimeType(pres.image),
       name: pres.alt || "Product Image",
-      url: pres.image.startsWith("http") ? pres.image : `${DEFAULT_IMAGE_BASE_URL}${pres.image}`
+      url: getImageUrl(pres.image)
     }));
 }
 
