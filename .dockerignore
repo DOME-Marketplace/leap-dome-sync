@@ -1,13 +1,13 @@
-# Segreti e configurazione locale
+# Secrets and local configuration
 .env
 .env.*
 !.env.example
 
-# Dati runtime (montati come volumi)
+# Runtime data (mounted as volumes)
 data/
 logs/
 
-# Dipendenze e tooling locale
+# Dependencies and local tooling
 node_modules/
 .git/
 .vscode/

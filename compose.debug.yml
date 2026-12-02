@@ -1,8 +1,8 @@
-# Debug con VSCode ("Attach to Docker remote"):
+# Debugging with VSCode ("Attach to Docker remote"):
 #   docker compose -f compose.yml -f compose.debug.yml up --build
 services:
   market-sync:
     command: ["node", "--inspect=0.0.0.0:9229", "src/index.js"]
     ports:
-      # Il debugger permette esecuzione di codice arbitrario: solo localhost
+      # The debugger allows arbitrary code execution: localhost only
       - "127.0.0.1:9229:9229"

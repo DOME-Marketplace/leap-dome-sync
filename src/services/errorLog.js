@@ -11,8 +11,8 @@ const logFile = path.join(logDir, "sync-errors.log");
 const MAX_BODY_LENGTH = 2000;
 
 /**
- * Appende un errore di sync (una riga JSON) al file di log dedicato.
- * Non include mai gli header della richiesta (contengono il token).
+ * Appends a sync error (one JSON line) to the dedicated log file.
+ * Never includes the request headers (they contain the token).
  */
 export function logSyncError(step, err) {
   const responseBody = err?.response?.data;
@@ -37,6 +37,6 @@ export function logSyncError(step, err) {
     fs.mkdirSync(logDir, { recursive: true });
     fs.appendFileSync(logFile, JSON.stringify(entry) + "\n", "utf-8");
   } catch (writeErr) {
-    console.error(`✗ Impossibile scrivere su ${logFile}:`, writeErr.message);
+    console.error(`✗ Cannot write to ${logFile}:`, writeErr.message);
   }
 }

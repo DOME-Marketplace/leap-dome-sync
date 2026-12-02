@@ -1,5 +1,5 @@
-// Deve essere il primo import: alcuni moduli (database, errorLog) leggono
-// process.env al caricamento, quindi il .env va caricato prima di loro.
+// Must be the first import: some modules (database, errorLog) read
+// process.env at load time, so .env has to be loaded before them.
 import "dotenv/config";
 import express from "express";
 import { initScheduler } from "./scheduler.js";
@@ -10,24 +10,23 @@ const { errors: envErrors, warnings: envWarnings } = validateEnv();
 for (const w of envWarnings) console.warn(`⚠ Config: ${w}`);
 if (envErrors.length > 0) {
   for (const e of envErrors) console.error(`✗ Config: ${e}`);
-  console.error("Configurazione non valida: servizio non avviato. Vedi .env.example.");
+  console.error("Invalid configuration: service not started. See .env.example.");
   process.exit(1);
 }
 
-// Interpretazione semplice della variabile: consideriamo 'false' (case-insensitive)
-// come valore che disabilita scheduler e API (one-shot mode).
+// 'false' (case-insensitive) disables scheduler and API (one-shot mode).
 const schedulerEnabled = (process.env.SCHEDULER_ENABLED ?? "true").toString().toLowerCase() !== "false";
 
 if (!schedulerEnabled) {
-  console.log("SCHEDULER_ENABLED=false: eseguo sync una tantum e non avvio API né scheduler.");
+  console.log("SCHEDULER_ENABLED=false: running a single sync, no API and no scheduler.");
   (async () => {
     try {
       const result = await runSync();
-      console.log("Sync one-shot completata. Risultati:", result);
-      // Exit esplicitamente perché non stiamo avviando un server.
+      console.log("One-shot sync completed. Results:", result);
+      // Explicit exit: no server is running.
       process.exit(0);
     } catch (err) {
-      console.error("Sync one-shot fallita:", err);
+      console.error("One-shot sync failed:", err);
       process.exit(1);
     }
   })();
@@ -40,7 +39,7 @@ if (!schedulerEnabled) {
     res.json({ status: "ok", sync: getSyncStatus() });
   });
 
-  // Sync manuale
+  // Manual sync
   app.post("/sync", async (req, res) => {
     try {
       const result = await runSync();
@@ -49,12 +48,12 @@ if (!schedulerEnabled) {
       if (e instanceof SyncInProgressError) {
         return res.status(409).json({ error: e.message, startedAt: e.startedAt });
       }
-      console.error("Errore durante sync:", e);
+      console.error("Sync error:", e);
       res.status(500).json({ error: e.message });
     }
   });
 
-  // Avvia scheduler
+  // Start the scheduler
   initScheduler();
 
   const port = process.env.CONTROL_API_PORT || 3000;

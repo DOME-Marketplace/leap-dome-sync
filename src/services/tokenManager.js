@@ -8,7 +8,7 @@ const __dirname = path.dirname(__filename);
 const envPath = path.join(__dirname, "../../.env");
 
 /**
- * Decodifica JWT senza verifica (solo per estrarre exp)
+ * Decodes a JWT without verifying it (only to read exp)
  */
 function decodeJWT(token) {
   try {
@@ -18,50 +18,50 @@ function decodeJWT(token) {
     const payload = JSON.parse(Buffer.from(parts[1], "base64").toString());
     return payload;
   } catch (err) {
-    console.error("Errore decodifica JWT:", err.message);
+    console.error("JWT decode error:", err.message);
     return null;
   }
 }
 
 /**
- * Controlla se il token è scaduto
- * exp è in secondi (Unix timestamp)
+ * Checks whether the token is expired
+ * exp is in seconds (Unix timestamp)
  */
 function isTokenExpired(token, bufferSeconds = 60) {
   const decoded = decodeJWT(token);
   if (!decoded || !decoded.exp) {
-    return true; // Se non riusciamo a decodificare, consideriamo scaduto
+    return true; // If it cannot be decoded, treat it as expired
   }
 
   const now = Math.floor(Date.now() / 1000);
-  const expiryTime = decoded.exp - bufferSeconds; // Buffer di 60 secondi prima della scadenza
+  const expiryTime = decoded.exp - bufferSeconds; // Safety margin before expiry
   return now >= expiryTime;
 }
 
 /**
- * Aggiorna il token nel file .env
+ * Writes the token into the .env file
  */
 function updateEnvToken(newToken) {
   try {
     let envContent = fs.readFileSync(envPath, "utf-8");
 
-    // Sostituisce la riga DOME_TOKEN con il nuovo valore
+    // Replace the DOME_TOKEN line with the new value
     envContent = envContent.replace(
       /^DOME_TOKEN=.*$/m,
       `DOME_TOKEN=${newToken}`
     );
 
     fs.writeFileSync(envPath, envContent, "utf-8");
-    console.log("✓ Token aggiornato nel file .env");
+    console.log("✓ Token updated in .env");
     return true;
   } catch (err) {
-    console.error("✗ Errore aggiornamento .env:", err.message);
+    console.error("✗ Error updating .env:", err.message);
     return false;
   }
 }
 
 /**
- * Refresha il token con il refresh endpoint
+ * Refreshes the token via the refresh endpoint
  */
 async function refreshDomeToken(currentToken, refreshToken) {
   try {
@@ -80,45 +80,45 @@ async function refreshDomeToken(currentToken, refreshToken) {
       throw new Error("No accessToken in refresh response");
     }
 
-    console.log(`✓ Nuovo token ricevuto`);
+    console.log(`✓ New token received`);
 
-    // Aggiorna il token nel .env
+    // Update the token in .env
     updateEnvToken(newAccessToken);
 
-    // Aggiorna la variabile d'ambiente in memoria per usi successivi
+    // Update the in-memory environment variable for later requests
     process.env.DOME_TOKEN = newAccessToken;
 
     return newAccessToken;
   } catch (err) {
-    console.error(`✗ Errore refresh token: ${err.message}`);
+    console.error(`✗ Token refresh error: ${err.message}`);
     throw err;
   }
 }
 
 /**
- * Verifica il token e lo refresha se necessario
- * Ritorna il token valido (nuovo o attuale)
+ * Checks the token and refreshes it if needed
+ * Returns a valid token (new or current)
  */
 export async function ensureValidToken() {
   const currentToken = process.env.DOME_TOKEN;
 
   if (!currentToken) {
-    throw new Error("DOME_TOKEN non configurato in .env");
+    throw new Error("DOME_TOKEN not configured in .env");
   }
 
   if (isTokenExpired(currentToken)) {
-    console.log("⚠ Token scaduto, esecuzione refresh...");
+    console.log("⚠ Token expired, refreshing...");
     const refreshToken = process.env.DOME_REFRESH_TOKEN;
     return await refreshDomeToken(currentToken, refreshToken);
   }
 
-  // Token ancora valido
+  // Token still valid
   return currentToken;
 }
 
 /**
- * Hook da chiamare prima di ogni richiesta API importante
- * Assicura che il token sia valido, altrimenti lo refresha
+ * Hook to call before important API requests
+ * Makes sure the token is valid, refreshing it otherwise
  */
 export async function getValidToken() {
   return await ensureValidToken();

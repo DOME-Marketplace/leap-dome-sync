@@ -1,66 +1,88 @@
 # leap-dome-sync
 
-Microservizio Node.js che sincronizza i prodotti del marketplace **Leap** (TOP-IX) verso il catalogo **DOME** (API TM Forum).
+Node.js microservice that syncs the products of the **Leap** marketplace (TOP-IX) to the **DOME** catalog (TM Forum APIs).
 
-Per ogni prodotto Leap crea o aggiorna su DOME:
+For every Leap product it creates or updates on DOME:
 
-- una **productSpecification** (nome, descrizione, brand, caratteristiche dalle varianti, immagini);
-- un **productOfferingPrice** "Contact us" (creato una sola volta);
-- un **productOffering** nel catalogo configurato, che riferisce spec e price.
+- a **productSpecification** (name, description, brand, characteristics from the variants, images);
+- a **productOfferingPrice** "Contact us" (created only once);
+- a **productOffering** in the configured catalog, referencing the spec and the price.
 
-L'associazione Leap ↔ DOME è salvata in un database SQLite locale.
+The Leap ↔ DOME mapping is stored in a local SQLite database.
 
-## Come funziona una sync
+## How a sync works
 
-1. Legge da Leap tutte le categorie e i relativi prodotti.
-2. Per ogni prodotto legge il mapping dal DB e, se esiste un offering, lo verifica con `GET /productOffering/{id}`:
+1. Reads all products from the Leap catalog (see [Reading from Leap](#reading-from-leap)).
+2. For each product, reads the mapping from the DB and, if an offering exists, checks it with `GET /productOffering/{id}`:
 
-| Risposta DOME | Azione |
+| DOME response | Action |
 |---|---|
-| 200, offering attivo | **PATCH** di spec e offering (senza toccare `lifecycleStatus` né il price) |
-| 200, offering `Retired` / `Obsolete` | **nessuna azione**: il prodotto resta fuori dal catalogo |
-| 404 (ambiente ripulito) | reset del mapping e **ricreazione** da zero |
-| altro errore (5xx, timeout, 401…) | prodotto **saltato**, errore nel log; mai ricreare nel dubbio |
+| 200, active offering | **PATCH** spec and offering (without touching `lifecycleStatus` or the price) |
+| 200, `Retired` / `Obsolete` offering | **no action**: the product stays out of the catalog |
+| 404 (environment wiped) | mapping reset and **recreation** from scratch |
+| any other error (5xx, timeout, 401…) | product **skipped**, error logged; never recreate when in doubt |
 
-3. Prodotti nuovi: **POST** spec → price → offering, salvando ogni ID appena creato. Se un tentativo precedente si era interrotto, spec e price già creati (e mai collegati a un offering) vengono riusati.
+3. New products: **POST** spec → price → offering, saving each id as soon as it is created. If a previous attempt was interrupted, the spec and price already created (and never linked to an offering) are reused.
 
-Una sola sync alla volta: se ne è già in corso una, `POST /sync` risponde **409** e lo scheduler salta il ciclo.
+Only one sync at a time: if one is already running, `POST /sync` answers **409** and the scheduler skips the cycle.
 
-## Configurazione
+### Reading from Leap
 
-Copia `.env.example` in `.env` e compila i valori. All'avvio la configurazione viene validata: se manca qualcosa di obbligatorio il servizio non parte e stampa cosa correggere.
+Leap is an Inertia.js (Laravel) app: the catalog page returns JSON when called with the `X-Inertia` header.
 
-| Variabile | Obbligatoria | Descrizione |
+- **Inertia version**: Leap answers **409** if `X-Inertia-Version` is missing or outdated. The service then reads the current version from the catalog HTML page, keeps it in memory and retries. The version changes on every Leap release; no configuration is needed.
+- **Single request**: Leap currently ignores the category filter and always returns every product, so the catalog is read with one request and `category_id` explicitly empty (without it Leap applies the first category as the default filter).
+- **No pagination**: the product list is not paginated today. If pagination keys ever appear in the response, a warning is written to the console and to `sync-errors.log`.
+- Any read error aborts the sync (it is never treated as an empty catalog).
+
+### Mapping
+
+| DOME field | Leap source |
+|---|---|
+| `name` | `title` |
+| `description` | `description` |
+| `productNumber` | `sku`, otherwise `codice` |
+| `brand` | Leap vendor if present, otherwise `DOME_COMPANY_NAME` |
+| `productSpecCharacteristic` | variant properties of type `input`: name from `label`, description from `tooltip`, values from the options; a property repeated in several variants is added once |
+| `attachment` | `product_presentation` blocks of subtype `image` (MIME type from the extension) |
+| offering `category` | `DOME_CATEGORIES`, otherwise the Leap `category_id` |
+
+## Configuration
+
+Copy `.env.example` to `.env` and fill in the values. The configuration is validated at startup: if something required is missing the service does not start and prints what to fix.
+
+| Variable | Required | Description |
 |---|---|---|
-| `LEAP_MARKET_URL` | sì | URL del catalogo Leap |
-| `DOME_MARKET_URL` | sì | Base URL API DOME (es. `https://dome-marketplace-sbx.org/catalog`) |
-| `DOME_CATALOG_ID` | sì | Catalogo DOME in cui creare gli offering (`urn:ngsi-ld:catalog:…`) |
-| `DOME_COMPANY_ID` | sì | Organizzazione Seller (`urn:ngsi-ld:organization:…`) |
-| `DOME_TOKEN` | sì | JWT DOME (vedi [Token DOME](#token-dome)) |
-| `DOME_ORGANIZATION` | consigliata | Valore dell'header `X-Organization` (es. `VATIT-…`) |
-| `DOME_CATEGORIES` | no | Categorie degli offering: UUID separati da virgola o array JSON |
-| `DOME_IMAGE_BASE_URL` | no | Base URL per immagini Leap con path relativo |
-| `DOME_REFRESH_TOKEN` | no | Non ancora usato |
-| `SCHEDULER_ENABLED` | no | `false` = una sola sync e uscita (default `true`) |
-| `SCHEDULER_PATTERN` | no | Espressione cron (default `*/10 * * * *`) |
-| `CONTROL_API_PORT` | no | Porta HTTP (default `3000`) |
-| `DB_PATH` | no | Percorso DB SQLite (default `data/sync.db`) |
-| `LOG_DIR` | no | Cartella del log errori (default `logs/`) |
+| `LEAP_MARKET_URL` | yes | Leap catalog URL |
+| `DOME_MARKET_URL` | yes | DOME API base URL (e.g. `https://dome-marketplace-sbx.org/catalog`) |
+| `DOME_CATALOG_ID` | yes | DOME catalog where offerings are created (`urn:ngsi-ld:catalog:…`) |
+| `DOME_COMPANY_ID` | yes | Seller organization (`urn:ngsi-ld:organization:…`) |
+| `DOME_TOKEN` | yes | DOME JWT (see [DOME token](#dome-token)) |
+| `DOME_ORGANIZATION` | recommended | Value of the `X-Organization` header (e.g. `VATIT-…`) |
+| `DOME_COMPANY_NAME` | recommended | Brand of the product specifications |
+| `DOME_CATEGORIES` | no | Offering categories: comma-separated UUIDs or a JSON array |
+| `DOME_IMAGE_BASE_URL` | no | Base URL for Leap images with a relative path |
+| `DOME_REFRESH_TOKEN` | no | Not used yet |
+| `SCHEDULER_ENABLED` | no | `false` = single sync and exit (default `true`) |
+| `SCHEDULER_PATTERN` | no | Cron expression (default `*/10 * * * *`) |
+| `CONTROL_API_PORT` | no | HTTP port (default `3000`) |
+| `DB_PATH` | no | SQLite DB path (default `data/sync.db`) |
+| `LOG_DIR` | no | Error log folder (default `logs/`) |
 
-### Token DOME
+### DOME token
 
-Al momento il token va estratto a mano dal JWT ottenuto con il login sulla piattaforma DOME e inserito in `DOME_TOKEN`. Il refresh automatico su 401 non è affidabile.
+For now the token has to be extracted manually from the JWT obtained by logging in to the DOME platform and put in `DOME_TOKEN`. The automatic refresh on 401 is not reliable.
 
-## Avvio
+## Running
 
-### Locale
+### Local
 
 ```bash
 npm install
-npm start          # oppure: npm run dev (watch + debugger su :9229)
+npm start          # or: npm run dev (watch + debugger on 127.0.0.1:9229)
 ```
 
-Sync singola senza API né scheduler:
+Single sync without API or scheduler:
 
 ```bash
 SCHEDULER_ENABLED=false npm start
@@ -72,55 +94,54 @@ SCHEDULER_ENABLED=false npm start
 docker compose up -d --build
 ```
 
-- La configurazione arriva da `.env` tramite `env_file` (non è copiata nell'immagine).
-- `./data` (DB) e `./logs` (log errori) sono montati come volumi e sopravvivono ai container.
-- La porta 3000 è esposta solo su `127.0.0.1`.
+- The configuration comes from `.env` via `env_file` (it is not copied into the image).
+- `./data` (DB) and `./logs` (error log) are mounted as volumes and survive the containers.
+- Port 3000 is exposed on `127.0.0.1` only.
 
-### Debug con VSCode
+### Debugging with VSCode
 
 ```bash
 docker compose -f compose.yml -f compose.debug.yml up --build
 ```
 
-Poi in VSCode avvia la configurazione **Attach to Docker remote** (debugger su `localhost:9229`). In locale si può usare direttamente **Launch index.js (local)**.
+Then start the **Attach to Docker remote** configuration in VSCode (debugger on `localhost:9229`). Locally you can use **Launch index.js (local)** directly.
 
 ## API
 
-| Metodo | Path | Descrizione |
+| Method | Path | Description |
 |---|---|---|
-| `GET` | `/health` | Stato del servizio e dell'ultima sync (`inProgress`, `lastStartedAt`, `lastFinishedAt`, `lastStatus`, `lastError`) |
-| `POST` | `/sync` | Avvia una sync e restituisce l'esito per prodotto; **409** se una sync è già in corso |
+| `GET` | `/health` | Service status and last sync (`inProgress`, `lastStartedAt`, `lastFinishedAt`, `lastStatus`, `lastError`) |
+| `POST` | `/sync` | Runs a sync and returns the per-product result; **409** if a sync is already running |
 
-Gli stati per prodotto nella risposta di `/sync` sono: `ok`, `partial` (una delle due PATCH fallita), `retired` (offering ritirato, escluso), `skipped` (verifica fallita), `error`.
+Per-product statuses in the `/sync` response: `ok`, `partial` (one of the two PATCHes failed), `retired` (offering retired, excluded), `skipped` (check failed), `error`.
 
-> `/sync` non ha autenticazione: non esporre la porta su reti non fidate.
+> `/sync` has no authentication: do not expose the port on untrusted networks.
 
-## Dati e log
+## Data and logs
 
-- **`data/sync.db`**: tabella `product_mappings` (`leap_id`, `dome_specification_id`, `dome_price_id`, `dome_offering_id`). Le migrazioni dello schema sono automatiche all'avvio.
-- **`logs/sync-errors.log`**: una riga JSON per errore (step, messaggio, status HTTP, URL, body della risposta troncato). Gli header, e quindi il token, non vengono mai registrati.
+- **`data/sync.db`**: table `product_mappings` (`leap_id`, `dome_specification_id`, `dome_price_id`, `dome_offering_id`). Schema migrations run automatically at startup.
+- **`logs/sync-errors.log`**: one JSON line per error (step, message, HTTP status, URL, truncated response body). Headers, and therefore the token, are never logged.
 
-## Struttura
+## Structure
 
 ```
 src/
-  index.js              avvio, validazione config, API Express
-  env.js                validazione variabili d'ambiente
-  scheduler.js          job cron
-  controller.js         logica di sync (verifica, PATCH, POST, lock)
-  transformer.js        mapping Leap → payload TM Forum DOME
+  index.js              startup, config validation, Express API
+  env.js                environment variable validation
+  scheduler.js          cron job
+  controller.js         sync logic (check, PATCH, POST, lock)
+  transformer.js        Leap → DOME TM Forum payload mapping
   services/
-    leapMarketApi.js    lettura prodotti Leap
-    domeMarketApi.js    chiamate API DOME
-    database.js         SQLite (mapping Leap ↔ DOME)
-    errorLog.js         log errori su file
-    tokenManager.js     refresh token DOME
+    leapMarketApi.js    Leap catalog reading (Inertia)
+    domeMarketApi.js    DOME API calls
+    database.js         SQLite (Leap ↔ DOME mapping)
+    errorLog.js         error log file
+    tokenManager.js     DOME token refresh
 ```
 
-## Limiti noti
+## Known limitations
 
-- **Una sola istanza**: il lock contro sync concorrenti è in memoria.
-- **Nessun change detection**: a ogni ciclo tutti i prodotti mappati vengono aggiornati con PATCH.
-- **Paginazione Leap**: viene letta solo la prima pagina di prodotti per categoria.
-- **Prodotti rimossi da Leap**: non vengono ritirati su DOME (in sandbox/dev la piattaforma ripulisce periodicamente).
-- **Refresh token**: vedi [Token DOME](#token-dome).
+- **Single instance**: the lock against concurrent syncs is in memory.
+- **No change detection**: every mapped product is PATCHed at every cycle.
+- **Products removed from Leap**: they are not retired on DOME (in sandbox/dev the platform cleans up periodically).
+- **Token refresh**: see [DOME token](#dome-token).

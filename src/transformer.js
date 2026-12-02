@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-// Base URL per le immagini Leap con path relativo (sovrascrivibile con DOME_IMAGE_BASE_URL)
+// Base URL for Leap images with a relative path (overridable with DOME_IMAGE_BASE_URL)
 const DEFAULT_IMAGE_BASE_URL = "https://dome-marketplace-dev2.org/charging/media/assets/";
 
 const IMAGE_MIME_TYPES = {
@@ -14,7 +14,7 @@ const IMAGE_MIME_TYPES = {
 };
 
 /**
- * MIME type dall'estensione del file (ignorando query string e fragment); default image/jpeg
+ * MIME type from the file extension (ignoring query string and fragment); default image/jpeg
  */
 function getImageMimeType(imagePath) {
   const ext = imagePath.split(/[?#]/)[0].split(".").pop().toLowerCase();
@@ -22,7 +22,7 @@ function getImageMimeType(imagePath) {
 }
 
 /**
- * URL assoluto dell'immagine: invariato se già http(s), altrimenti base URL + path
+ * Absolute image URL: unchanged if already http(s), otherwise base URL + path
  */
 function getImageUrl(imagePath) {
   if (/^https?:\/\//i.test(imagePath)) return imagePath;
@@ -31,7 +31,7 @@ function getImageUrl(imagePath) {
 }
 
 /**
- * Payload standard "Contact us" per productOfferingPrice (priceType custom)
+ * Standard "Contact us" productOfferingPrice payload (custom priceType)
  */
 export function buildContactUsPricePayload() {
   return {
@@ -45,11 +45,16 @@ export function buildContactUsPricePayload() {
 }
 
 /**
- * Estrae le productSpecCharacteristic dalle properties di tipo "input" delle varianti Leap.
- * Genera sempre nuovi ID (bypass del vincolo di non modificabilità in PATCH).
+ * Builds the productSpecCharacteristic list from the "input" properties of the Leap variants.
+ * - name: the human-readable label (Leap "input" properties have no "name", only code/label)
+ * - a property repeated in several variants (same code) is added only once
+ * - duplicate names get the code appended, so names stay unique
+ * Always generates new IDs (works around DOME's immutability constraint on PATCH).
  */
 function buildCharacteristics(productData) {
   const characteristics = [];
+  const seenKeys = new Set();
+  const usedNames = new Set();
   const variants = Array.isArray(productData.variants) ? productData.variants : [];
 
   for (const variant of variants) {
@@ -57,11 +62,19 @@ function buildCharacteristics(productData) {
     for (const prop of properties) {
       if (prop.type !== "input") continue;
 
+      const key = prop.code || prop.name || prop.label;
+      if (key && seenKeys.has(key)) continue;
+      if (key) seenKeys.add(key);
+
+      let name = prop.label || prop.name || prop.code || "Unknown";
+      if (usedNames.has(name) && prop.code) name = `${name} (${prop.code})`;
+      usedNames.add(name);
+
       const options = Array.isArray(prop.options) ? prop.options : [];
       characteristics.push({
         id: `urn:ngsi-ld:characteristic:${randomUUID()}`,
-        name: prop.name || prop.code || "Unknown",
-        description: prop.label || prop.tooltip || "",
+        name,
+        description: prop.tooltip || "",
         productSpecCharacteristicValue: options.map((opt, idx) => ({
           isDefault: idx === 0 || opt.isDefault === true,
           value: opt.label ?? opt.value,
@@ -74,7 +87,7 @@ function buildCharacteristics(productData) {
 }
 
 /**
- * Costruisce gli attachment (immagini) dalla product_presentation Leap
+ * Builds the attachments (images) from the Leap product_presentation
  */
 function buildAttachments(productData) {
   const presentations = Array.isArray(productData.product_presentation) ? productData.product_presentation : [];
@@ -88,9 +101,9 @@ function buildAttachments(productData) {
 }
 
 /**
- * Categorie per productOffering.
- * Priorità: DOME_CATEGORIES (o DOME_CATEGORIES_JSON) da env, come UUID separati da virgola
- * o array JSON; fallback su productData.category_id.
+ * productOffering categories.
+ * Priority: DOME_CATEGORIES (or DOME_CATEGORIES_JSON) from env, as comma-separated UUIDs
+ * or a JSON array; falls back to productData.category_id.
  */
 function buildCategories(productData) {
   const toRef = (uuid) => ({ id: `urn:ngsi-ld:category:${uuid}`, href: `urn:ngsi-ld:category:${uuid}` });
@@ -124,15 +137,19 @@ function buildCategories(productData) {
 }
 
 /**
- * Helper comuni ai payload
+ * Helpers shared by the payloads
  */
 const getProductData = (leapProduct) => leapProduct.data ?? leapProduct;
 const getProductName = (productData) => productData.title || productData.name || "Unknown";
 const getProductNumber = (productData) => productData.sku || productData.codice || "";
 
-function getVendorName(productData) {
+/**
+ * productSpecification brand: the Leap vendor if present (no longer sent by Leap,
+ * which only exposes vendor_id), otherwise DOME_COMPANY_NAME
+ */
+function getBrand(productData) {
   const vendor = productData.vendor?.data ?? productData.vendor ?? {};
-  return vendor.ragione_sociale ?? vendor.name ?? "Unknown";
+  return vendor.ragione_sociale || vendor.name || process.env.DOME_COMPANY_NAME || "Unknown";
 }
 
 function buildSellerParty() {
@@ -147,8 +164,8 @@ function buildSellerParty() {
 const OFFERING_TERMS = [{ description: "standard", name: "Agreement" }];
 
 /**
- * Leap product → Dome productSpecification POST payload
- * Senza id/href: li assegna Dome
+ * Leap product → DOME productSpecification POST payload
+ * No id/href: DOME assigns them
  */
 export function mapToProductSpecificationPayload(leapProduct) {
   if (!leapProduct) {
@@ -161,7 +178,7 @@ export function mapToProductSpecificationPayload(leapProduct) {
     name: getProductName(productData),
     description: productData.description || "",
     version: "0.1",
-    brand: getVendorName(productData),
+    brand: getBrand(productData),
     productNumber: getProductNumber(productData),
     lifecycleStatus: "Launched",
     isBundle: false,
@@ -176,8 +193,8 @@ export function mapToProductSpecificationPayload(leapProduct) {
 }
 
 /**
- * Leap product → Dome productOffering POST payload
- * Riferisce la productSpecification e il productOfferingPrice già creati
+ * Leap product → DOME productOffering POST payload
+ * References the productSpecification and productOfferingPrice already created
  */
 export function mapToProductOfferingPayload(leapProduct, productSpecId, productSpecHref, productOfferingPriceId) {
   if (!leapProduct || !productSpecId || !productOfferingPriceId) {
@@ -214,8 +231,8 @@ export function mapToProductOfferingPayload(leapProduct, productSpecId, productS
 }
 
 /**
- * Leap product → Dome productSpecification PATCH payload
- * lifecycleStatus omesso: lo stato si imposta solo in creazione
+ * Leap product → DOME productSpecification PATCH payload
+ * lifecycleStatus omitted: the status is only set on creation
  */
 export function mapToProductSpecificationPatch(leapProduct) {
   if (!leapProduct) {
@@ -225,13 +242,13 @@ export function mapToProductSpecificationPatch(leapProduct) {
   const productData = getProductData(leapProduct);
 
   return {
-    brand: getVendorName(productData),
+    brand: getBrand(productData),
     description: productData.description || "",
     name: getProductName(productData),
     productNumber: getProductNumber(productData),
     version: "0.1",
     attachment: buildAttachments(productData),
-    // Nuove caratteristiche (con nuovi ID) per bypassare il vincolo di non modificabilità
+    // New characteristics (with new IDs) to work around DOME's immutability constraint
     productSpecCharacteristic: buildCharacteristics(productData),
     resourceSpecification: [],
     serviceSpecification: []
@@ -239,9 +256,9 @@ export function mapToProductSpecificationPatch(leapProduct) {
 }
 
 /**
- * Leap product → Dome productOffering PATCH payload
- * Omessi: lifecycleStatus (si imposta solo in creazione) e
- * productOfferingPrice (il PATCH non tocca il price già collegato)
+ * Leap product → DOME productOffering PATCH payload
+ * Omitted: lifecycleStatus (only set on creation) and
+ * productOfferingPrice (the PATCH never touches the linked price)
  */
 export function mapToProductOfferingPatch(leapProduct) {
   if (!leapProduct) {

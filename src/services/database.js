@@ -11,7 +11,7 @@ const dbPath = process.env.DB_PATH
 let db = null;
 
 /**
- * Ottiene l'istanza del database (singleton)
+ * Returns the database instance (singleton)
  */
 export function getDB() {
   if (!db) {
@@ -24,12 +24,12 @@ export function getDB() {
 }
 
 /**
- * Inizializza lo schema (crea la tabella se non esiste)
+ * Initializes the schema (creates the table if missing)
  */
 export function initializeSchema() {
   const database = getDB();
 
-  // Crea la tabella product_mappings se non esiste
+  // Create the product_mappings table if missing
   database.exec(`
     CREATE TABLE IF NOT EXISTS product_mappings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,37 +42,37 @@ export function initializeSchema() {
     );
   `);
 
-  // Crea indice su leap_id per ricerche veloci
+  // Index on leap_id for fast lookups
   database.exec(`
     CREATE INDEX IF NOT EXISTS idx_product_mappings_leap_id
     ON product_mappings(leap_id);
   `);
 
-  // Crea indice su dome_specification_id per ricerche veloci
+  // Index on dome_specification_id for fast lookups
   database.exec(`
     CREATE INDEX IF NOT EXISTS idx_product_mappings_dome_spec_id
     ON product_mappings(dome_specification_id);
   `);
 
-  // Crea indice su dome_offering_id per ricerche veloci
+  // Index on dome_offering_id for fast lookups
   database.exec(`
     CREATE INDEX IF NOT EXISTS idx_product_mappings_dome_offering_id
     ON product_mappings(dome_offering_id);
   `);
 
-  // Migrazione: aggiunge dome_price_id ai DB creati prima dell'introduzione della colonna
+  // Migration: adds dome_price_id to DBs created before the column existed
   const columns = database.prepare("PRAGMA table_info(product_mappings)").all().map((c) => c.name);
   if (!columns.includes("dome_price_id")) {
     database.exec("ALTER TABLE product_mappings ADD COLUMN dome_price_id TEXT;");
-    console.log("✓ Migrazione: aggiunta colonna dome_price_id");
+    console.log("✓ Migration: added column dome_price_id");
   }
 
-  console.log("✓ Schema database inizializzato");
+  console.log("✓ Database schema initialized");
 }
 
 /**
- * Salva il dome_specification_id per un prodotto Leap
- * Usato immediatamente dopo la creazione della productSpecification su Dome
+ * Saves the dome_specification_id of a Leap product
+ * Used right after the productSpecification is created on DOME
  */
 export function saveDomeSpecificationId(leapId, domeSpecificationId) {
   const database = getDB();
@@ -91,8 +91,8 @@ export function saveDomeSpecificationId(leapId, domeSpecificationId) {
 }
 
 /**
- * Salva il dome_offering_id per un prodotto Leap
- * Usato dopo la creazione della productOffering su Dome
+ * Saves the dome_offering_id of a Leap product
+ * Used after the productOffering is created on DOME
  */
 export function saveDomeOfferingId(leapId, domeOfferingId) {
   const database = getDB();
@@ -111,7 +111,7 @@ export function saveDomeOfferingId(leapId, domeOfferingId) {
 }
 
 /**
- * Salva il dome_price_id (productOfferingPrice collegato all'offering) per un prodotto Leap
+ * Saves the dome_price_id (productOfferingPrice linked to the offering) of a Leap product
  */
 export function saveDomePriceId(leapId, domePriceId) {
   const database = getDB();
@@ -130,8 +130,8 @@ export function saveDomePriceId(leapId, domePriceId) {
 }
 
 /**
- * Azzera tutti gli ID Dome di un prodotto Leap (es. offering non più presente su Dome
- * dopo una pulizia dell'ambiente): la successiva creazione riparte da zero.
+ * Clears all DOME ids of a Leap product (e.g. offering gone from DOME after an
+ * environment cleanup): the next creation starts from scratch.
  */
 export function clearDomeIds(leapId) {
   const database = getDB();
@@ -151,8 +151,8 @@ export function clearDomeIds(leapId) {
 }
 
 /**
- * Salva o aggiorna una mappatura completa (leap_id -> dome_specification_id e dome_offering_id)
- * Se uno dei dome ID non è fornito, rimane NULL
+ * Saves or updates a mapping (leap_id -> dome_specification_id and dome_offering_id)
+ * DOME ids that are not provided keep their current value (NULL for new rows)
  */
 export function saveMapping(leapId, domeSpecificationId = null, domeOfferingId = null) {
   const database = getDB();
@@ -172,7 +172,7 @@ export function saveMapping(leapId, domeSpecificationId = null, domeOfferingId =
 }
 
 /**
- * Recupera una mappatura per leap_id
+ * Returns the mapping for a leap_id
  */
 export function getMappingByLeapId(leapId) {
   const database = getDB();
@@ -185,7 +185,7 @@ export function getMappingByLeapId(leapId) {
 }
 
 /**
- * Chiude la connessione al database
+ * Closes the database connection
  */
 export function closeDB() {
   if (db) {

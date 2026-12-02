@@ -49,8 +49,8 @@ Thumbs.db
 *.wmv
 
 data/sync.db*
-# Log errori sync
+# Sync error log
 logs/
 
-# Configurazione locale con segreti (usare .env.example come modello)
+# Local configuration with secrets (use .env.example as a template)
 .env

@@ -2,7 +2,7 @@ import axios from "axios";
 import { getValidToken } from "./tokenManager.js";
 
 /**
- * Header di autenticazione (Authorization, X-Organization), inclusi solo se configurati
+ * Authentication headers (Authorization, X-Organization), included only if configured
  */
 function buildAuthHeaders() {
   const h = {};
@@ -16,28 +16,28 @@ function buildAuthHeaders() {
 }
 
 /**
- * Base URL Dome (es. https://dome-marketplace-sbx.org/catalog)
+ * DOME base URL (e.g. https://dome-marketplace-sbx.org/catalog)
  */
 function getBaseUrl() {
   const base = process.env.DOME_MARKET_URL;
-  if (!base) throw new Error("DOME_MARKET_URL non configurato");
+  if (!base) throw new Error("DOME_MARKET_URL not configured");
   return base;
 }
 
 /**
- * Esegue fn; su 401 tenta il refresh del token e riprova una volta
+ * Runs fn; on 401 tries to refresh the token and retries once
  */
 async function withTokenRefresh(fn) {
   try {
     return await fn();
   } catch (err) {
     if (err?.response?.status === 401) {
-      console.log("⚠ Ricevuto 401 Unauthorized, tentativo di refresh token...");
+      console.log("⚠ Got 401 Unauthorized, trying to refresh the token...");
       try {
         await getValidToken();
         return await fn();
       } catch (refreshErr) {
-        console.error("✗ Refresh token fallito:", refreshErr.message);
+        console.error("✗ Token refresh failed:", refreshErr.message);
         throw refreshErr;
       }
     }
@@ -46,17 +46,17 @@ async function withTokenRefresh(fn) {
 }
 
 /**
- * POST/PATCH autenticato verso Dome, con log di URL e payload (mai degli header)
- * path: percorso relativo al base URL (es. "/productSpecification")
+ * Authenticated POST/PATCH to DOME, logging URL and payload (never the headers)
+ * path: path relative to the base URL (e.g. "/productSpecification")
  */
 async function sendToDome(method, path, payload) {
   const url = `${getBaseUrl()}${path}`;
 
   return withTokenRefresh(async () => {
-    console.log(`${method.toUpperCase()} to Dome URL:`, url);
+    console.log(`${method.toUpperCase()} to DOME URL:`, url);
     console.log(`${method.toUpperCase()} payload:`, JSON.stringify(payload, null, 2));
 
-    // Header ricostruiti a ogni tentativo: dopo un refresh contengono il nuovo token
+    // Headers rebuilt on every attempt: after a refresh they carry the new token
     const res = await axios.request({ method, url, data: payload, headers: buildAuthHeaders() });
     return res.data;
   });
@@ -77,38 +77,38 @@ export function postProductOfferingPrice(payload) {
 }
 
 /**
- * POST productOffering nel catalogo configurato (DOME_CATALOG_ID)
+ * POST productOffering into the configured catalog (DOME_CATALOG_ID)
  */
 export function postDomeProductOffering(payload) {
   const catalogId = process.env.DOME_CATALOG_ID;
-  if (!catalogId) throw new Error("DOME_CATALOG_ID non configurato");
+  if (!catalogId) throw new Error("DOME_CATALOG_ID not configured");
   return sendToDome("post", `/catalog/${catalogId}/productOffering`, payload);
 }
 
 /**
- * PATCH productSpecification per id/href (es. urn:ngsi-ld:product-specification:...)
+ * PATCH productSpecification by id/href (e.g. urn:ngsi-ld:product-specification:...)
  */
 export function patchProductSpecification(specId, payload) {
-  if (!specId) throw new Error("specId mancante per patchProductSpecification");
+  if (!specId) throw new Error("specId missing for patchProductSpecification");
   return sendToDome("patch", `/productSpecification/${specId}`, payload);
 }
 
 /**
- * PATCH productOffering per id/href (es. urn:ngsi-ld:product-offering:...)
+ * PATCH productOffering by id/href (e.g. urn:ngsi-ld:product-offering:...)
  */
 export function patchProductOffering(offeringId, payload) {
-  if (!offeringId) throw new Error("offeringId mancante per patchProductOffering");
+  if (!offeringId) throw new Error("offeringId missing for patchProductOffering");
   return sendToDome("patch", `/productOffering/${offeringId}`, payload);
 }
 
 /**
- * Recupera una risorsa Dome per id/href (productOffering, productSpecification, productOfferingPrice).
- * Ritorna la risorsa se esiste, null se Dome risponde 404.
- * Qualsiasi altro errore (5xx, timeout, 401 dopo refresh, risposta non valida) viene rilanciato:
- * il chiamante non deve mai interpretarlo come "risorsa inesistente".
+ * Fetches a DOME resource by id/href (productOffering, productSpecification, productOfferingPrice).
+ * Returns the resource if it exists, null if DOME answers 404.
+ * Any other error (5xx, timeout, 401 after refresh, invalid response) is rethrown:
+ * the caller must never treat it as "resource does not exist".
  */
 export async function getDomeResource(resourceType, id) {
-  if (!resourceType || !id) throw new Error("resourceType o id mancanti per getDomeResource");
+  if (!resourceType || !id) throw new Error("resourceType or id missing for getDomeResource");
   const url = `${getBaseUrl()}/${resourceType}/${id}`;
 
   return withTokenRefresh(async () => {
@@ -120,9 +120,9 @@ export async function getDomeResource(resourceType, id) {
       throw err;
     }
 
-    // Una risposta senza id (es. pagina HTML con status 200) è un errore, non un "non trovato"
+    // A response without id (e.g. an HTML page with status 200) is an error, not a "not found"
     if (!res?.data || typeof res.data !== "object" || !res.data.id) {
-      const err = new Error(`Risposta inattesa da Dome per ${resourceType} ${id}`);
+      const err = new Error(`Unexpected response from DOME for ${resourceType} ${id}`);
       err.response = res;
       err.config = res?.config;
       throw err;
