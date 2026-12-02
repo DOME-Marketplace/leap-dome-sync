@@ -1,7 +1,7 @@
 import { getLeapProducts } from "./services/leapMarketApi.js";
 import { getDomeResource, postDomeProduct, postDomeProductOffering, postProductOfferingPrice, patchProductSpecification, patchProductOffering } from "./services/domeMarketApi.js";
-import { mapToProductSpecificationPayload, mapToProductOfferingPayload, mapToProductSpecificationPatch, mapToProductOfferingPatch, buildContactUsPricePayload } from "./transformer.js";
-import { saveMapping, saveDomeSpecificationId, saveDomeOfferingId, saveDomePriceId, clearDomeIds, initializeSchema, getMappingByLeapId } from "./services/database.js";
+import { mapToProductSpecificationPayload, mapToProductOfferingPayload, mapToProductSpecificationPatch, mapToProductOfferingPatch, buildContactUsPricePayload, specFingerprint, offeringFingerprint } from "./transformer.js";
+import { saveMapping, saveDomeSpecificationId, saveDomeOfferingId, saveDomePriceId, saveHash, clearDomeIds, initializeSchema, getMappingByLeapId } from "./services/database.js";
 import { logSyncError } from "./services/errorLog.js";
 
 // Terminal DOME statuses: the resource can never go back to Launched/Active
@@ -32,7 +32,11 @@ export function getSyncStatus() {
   return { ...syncState };
 }
 
-export async function runSync() {
+/**
+ * Runs a sync. options.force = true sends the PATCHes even when the Leap data
+ * did not change (e.g. after manual edits on DOME).
+ */
+export async function runSync({ force = false } = {}) {
   if (syncState.inProgress) {
     throw new SyncInProgressError(syncState.lastStartedAt);
   }
@@ -40,7 +44,7 @@ export async function runSync() {
   syncState.inProgress = true;
   syncState.lastStartedAt = new Date().toISOString();
   try {
-    const results = await doSync();
+    const results = await doSync({ force });
     syncState.lastStatus = "ok";
     syncState.lastError = null;
     return results;
@@ -56,8 +60,8 @@ export async function runSync() {
   }
 }
 
-async function doSync() {
-  console.log("▶ Sync started...");
+async function doSync({ force }) {
+  console.log(`▶ Sync started${force ? " (force: PATCH even if unchanged)" : ""}...`);
 
   // Initialize the database schema (creates tables if missing)
   initializeSchema();
@@ -129,7 +133,7 @@ async function doSync() {
       }
 
       if (existingOffering) {
-        results.push(await updateOnDome(p, mapping, existingOffering));
+        results.push(await updateOnDome(p, mapping, existingOffering, force));
         continue;
       }
 
@@ -162,16 +166,16 @@ async function doSync() {
 }
 
 /**
- * Product already on DOME: PATCH productSpecification + PATCH productOffering.
+ * Product already on DOME: PATCH productSpecification and/or productOffering,
+ * only for the parts whose Leap data changed since the last successful PATCH
+ * (or all of them with force).
  * The productOfferingPrice is not touched: the one already linked to the offering stays.
  */
-async function updateOnDome(p, mapping, existingOffering) {
+async function updateOnDome(p, mapping, existingOffering, force) {
   const specId = mapping.dome_specification_id;
   const offeringId = mapping.dome_offering_id;
   let specError = null;
   let offeringError = null;
-
-  console.log(`  ℹ Product ${p.id} already mapped on DOME (spec=${specId}, offering=${offeringId}), running PATCH...`);
 
   // Backfill dome_price_id for mappings created before it was stored
   if (!mapping.dome_price_id) {
@@ -186,27 +190,50 @@ async function updateOnDome(p, mapping, existingOffering) {
     }
   }
 
-  try {
-    const specPayload = mapToProductSpecificationPatch(p);
-    await patchProductSpecification(specId, specPayload);
-    console.log(`  ✓ PATCH productSpecification for ${p.id}: ok`);
-  } catch (err) {
-    specError = err.message || String(err);
-    logSyncError(`dome:patchProductSpecification leap_id=${p.id}`, err);
-    console.warn(`  ⚠ PATCH productSpecification for ${p.id} failed: ${specError}`);
+  const specHash = specFingerprint(p);
+  const offeringHash = offeringFingerprint(p);
+  const specChanged = force || specHash !== mapping.spec_hash;
+  const offeringChanged = force || offeringHash !== mapping.offering_hash;
+
+  if (!specChanged && !offeringChanged) {
+    console.log(`  = Product ${p.id} unchanged since the last sync: no PATCH`);
+    return {
+      leap_id: p.id,
+      status: "unchanged",
+      operation: "NONE",
+      dome_specification_id: specId,
+      dome_offering_id: offeringId
+    };
   }
 
-  try {
-    const offeringPayload = mapToProductOfferingPatch(p);
-    await patchProductOffering(offeringId, offeringPayload);
-    console.log(`  ✓ PATCH productOffering for ${p.id}: ok`);
-  } catch (err) {
-    offeringError = err.message || String(err);
-    logSyncError(`dome:patchProductOffering leap_id=${p.id}`, err);
-    console.warn(`  ⚠ PATCH productOffering for ${p.id} failed: ${offeringError}`);
+  const parts = [specChanged && "spec", offeringChanged && "offering"].filter(Boolean).join(" + ");
+  console.log(`  ℹ Product ${p.id} mapped on DOME (spec=${specId}, offering=${offeringId}): PATCH ${parts}...`);
+
+  if (specChanged) {
+    try {
+      await patchProductSpecification(specId, mapToProductSpecificationPatch(p));
+      saveHash(p.id, "spec_hash", specHash);
+      console.log(`  ✓ PATCH productSpecification for ${p.id}: ok`);
+    } catch (err) {
+      specError = err.message || String(err);
+      logSyncError(`dome:patchProductSpecification leap_id=${p.id}`, err);
+      console.warn(`  ⚠ PATCH productSpecification for ${p.id} failed: ${specError}`);
+    }
   }
 
-  console.log(`✓ Product ${p.id} updated on DOME (PATCH)`);
+  if (offeringChanged) {
+    try {
+      await patchProductOffering(offeringId, mapToProductOfferingPatch(p));
+      saveHash(p.id, "offering_hash", offeringHash);
+      console.log(`  ✓ PATCH productOffering for ${p.id}: ok`);
+    } catch (err) {
+      offeringError = err.message || String(err);
+      logSyncError(`dome:patchProductOffering leap_id=${p.id}`, err);
+      console.warn(`  ⚠ PATCH productOffering for ${p.id} failed: ${offeringError}`);
+    }
+  }
+
+  console.log(`✓ Product ${p.id} updated on DOME (PATCH ${parts})`);
 
   return {
     leap_id: p.id,
@@ -214,6 +241,7 @@ async function updateOnDome(p, mapping, existingOffering) {
     dome_specification_id: specId,
     dome_offering_id: offeringId,
     operation: "PATCH",
+    patched: { specification: specChanged, offering: offeringChanged },
     specError,
     offeringError
   };
@@ -256,6 +284,7 @@ async function createOnDome(p, mapping) {
       specId = reusableSpec.id;
       specHref = reusableSpec.href ?? specId;
       await patchProductSpecification(specId, mapToProductSpecificationPatch(p));
+      saveHash(p.id, "spec_hash", specFingerprint(p));
       console.log(`  ✓ PATCH of reused productSpecification for ${p.id}: ${specId}`);
     } else {
       const specResp = await postDomeProduct(mapToProductSpecificationPayload(p));
@@ -266,6 +295,7 @@ async function createOnDome(p, mapping) {
       specHref = specResp?.href ?? specId;
       console.log(`  ✓ POST productSpecification for ${p.id}: got specId ${specId}`);
       saveDomeSpecificationId(p.id, specId);
+      saveHash(p.id, "spec_hash", specFingerprint(p));
       console.log(`  └─ Saved dome_specification_id to DB: ${specId}`);
     }
 
@@ -293,6 +323,7 @@ async function createOnDome(p, mapping) {
     }
     console.log(`  ✓ POST productOffering for ${p.id}: got domeOfferingId ${offeringId}`);
     saveDomeOfferingId(p.id, offeringId);
+    saveHash(p.id, "offering_hash", offeringFingerprint(p));
     console.log(`  └─ Mapping complete: leap_id=${p.id}, spec=${specId}, price=${priceId}, offering=${offeringId}`);
 
     console.log(`✓ Product ${p.id} synced to DOME (spec + price + offering)`);

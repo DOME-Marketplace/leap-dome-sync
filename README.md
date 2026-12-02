@@ -17,12 +17,21 @@ The Leap ↔ DOME mapping is stored in a local SQLite database.
 
 | DOME response | Action |
 |---|---|
-| 200, active offering | **PATCH** spec and offering (without touching `lifecycleStatus` or the price) |
+| 200, active offering | **PATCH** of the spec and/or offering **only if their Leap data changed** (see [Change detection](#change-detection)); `lifecycleStatus`, `validFor` and the price are never touched |
 | 200, `Retired` / `Obsolete` offering | **no action**: the product stays out of the catalog |
 | 404 (environment wiped) | mapping reset and **recreation** from scratch |
 | any other error (5xx, timeout, 401…) | product **skipped**, error logged; never recreate when in doubt |
 
 3. New products: **POST** spec → price → offering, saving each id as soon as it is created. If a previous attempt was interrupted, the spec and price already created (and never linked to an offering) are reused.
+
+### Change detection
+
+After every successful POST/PATCH the service stores a fingerprint (SHA-256) of the data sent to DOME, separately for the spec and for the offering (`spec_hash`, `offering_hash`). At the next cycle a part is PATCHed only if its fingerprint changed, so unchanged products cause no writes on DOME.
+
+- The fingerprint covers the PATCH payload, including values coming from the configuration (brand, categories, image base URL): changing them updates every product once.
+- Random characteristic ids are left out of the fingerprint.
+- If a PATCH fails, its fingerprint is not saved and it is retried at the next cycle.
+- Manual edits made directly on DOME are **not** detected: use `POST /sync?force=true` to PATCH every product regardless of the fingerprints.
 
 Only one sync at a time: if one is already running, `POST /sync` answers **409** and the scheduler skips the cycle.
 
@@ -66,6 +75,7 @@ Copy `.env.example` to `.env` and fill in the values. The configuration is valid
 | `SCHEDULER_ENABLED` | no | `false` = single sync and exit (default `true`) |
 | `SCHEDULER_PATTERN` | no | Cron expression (default `*/10 * * * *`) |
 | `CONTROL_API_PORT` | no | HTTP port (default `3000`) |
+| `CONTROL_API_HOST` | no | Interface the API listens on (default `127.0.0.1`; set to `0.0.0.0` by `compose.yml` inside the container) |
 | `DB_PATH` | no | SQLite DB path (default `data/sync.db`) |
 | `LOG_DIR` | no | Error log folder (default `logs/`) |
 
@@ -112,14 +122,22 @@ Then start the **Attach to Docker remote** configuration in VSCode (debugger on 
 |---|---|---|
 | `GET` | `/health` | Service status and last sync (`inProgress`, `lastStartedAt`, `lastFinishedAt`, `lastStatus`, `lastError`) |
 | `POST` | `/sync` | Runs a sync and returns the per-product result; **409** if a sync is already running |
+| `POST` | `/sync?force=true` | Same, but PATCHes every mapped product even if its Leap data did not change |
 
-Per-product statuses in the `/sync` response: `ok`, `partial` (one of the two PATCHes failed), `retired` (offering retired, excluded), `skipped` (check failed), `error`.
+Per-product statuses in the `/sync` response: `ok`, `unchanged` (nothing to update), `partial` (one of the two PATCHes failed), `retired` (offering retired, excluded), `skipped` (check failed), `error`. For PATCHes, `patched` tells which parts were updated.
 
-> `/sync` has no authentication: do not expose the port on untrusted networks.
+Syncs run automatically via the internal scheduler (`SCHEDULER_PATTERN`, every 10 minutes by default): no external cron is needed. `/sync` is for running a sync right away (e.g. after a change on Leap, without waiting for the next cycle) and for debugging, from the machine running the service:
+
+```bash
+curl -X POST http://127.0.0.1:3000/sync              # sync now
+curl -X POST "http://127.0.0.1:3000/sync?force=true" # sync now, PATCH everything
+```
+
+> `/sync` has no authentication, so the API listens on localhost only (`127.0.0.1`, both locally and, via the port mapping, with Docker). Do not set `CONTROL_API_HOST` to a public interface without adding authentication first.
 
 ## Data and logs
 
-- **`data/sync.db`**: table `product_mappings` (`leap_id`, `dome_specification_id`, `dome_price_id`, `dome_offering_id`). Schema migrations run automatically at startup.
+- **`data/sync.db`**: table `product_mappings` (`leap_id`, `dome_specification_id`, `dome_price_id`, `dome_offering_id`, `spec_hash`, `offering_hash`). Schema migrations run automatically at startup.
 - **`logs/sync-errors.log`**: one JSON line per error (step, message, HTTP status, URL, truncated response body). Headers, and therefore the token, are never logged.
 
 ## Structure
@@ -142,6 +160,7 @@ src/
 ## Known limitations
 
 - **Single instance**: the lock against concurrent syncs is in memory.
-- **No change detection**: every mapped product is PATCHed at every cycle.
+- **Manual edits on DOME** are not detected by change detection: see `POST /sync?force=true`.
+- **One GET per mapped product** at every cycle, to detect wiped or retired offerings.
 - **Products removed from Leap**: they are not retired on DOME (in sandbox/dev the platform cleans up periodically).
 - **Token refresh**: see [DOME token](#dome-token).

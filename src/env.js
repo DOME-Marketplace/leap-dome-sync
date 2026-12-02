@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import cron from "node-cron";
 
 /**
@@ -68,6 +69,12 @@ export function validateEnv(env = process.env) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       errors.push(`CONTROL_API_PORT is not valid: "${env.CONTROL_API_PORT}"`);
     }
+  }
+
+  // Inside Docker, 0.0.0.0 is expected (compose.yml maps the port to the host's localhost only)
+  const inContainer = fs.existsSync("/.dockerenv");
+  if (isSet("CONTROL_API_HOST") && !inContainer && !["127.0.0.1", "localhost", "::1"].includes(env.CONTROL_API_HOST)) {
+    warnings.push(`CONTROL_API_HOST=${env.CONTROL_API_HOST}: /sync (no authentication) is reachable beyond localhost`);
   }
 
   if (isSet("SCHEDULER_PATTERN") && !cron.validate(env.SCHEDULER_PATTERN)) {

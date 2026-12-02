@@ -4,6 +4,10 @@ services:
     restart: unless-stopped
     # Variables passed at runtime (never copied into the image)
     env_file: .env
+    environment:
+      # Inside the container the API must listen on all interfaces;
+      # the port mapping below still exposes it on the host's localhost only
+      CONTROL_API_HOST: 0.0.0.0
     ports:
       # Localhost only: /sync has no authentication
       - "127.0.0.1:3000:3000"

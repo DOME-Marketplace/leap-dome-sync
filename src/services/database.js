@@ -37,6 +37,8 @@ export function initializeSchema() {
       dome_specification_id TEXT,
       dome_offering_id TEXT,
       dome_price_id TEXT,
+      spec_hash TEXT,
+      offering_hash TEXT,
       last_updated DATETIME DEFAULT CURRENT_TIMESTAMP,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -60,11 +62,13 @@ export function initializeSchema() {
     ON product_mappings(dome_offering_id);
   `);
 
-  // Migration: adds dome_price_id to DBs created before the column existed
+  // Migrations: add columns missing from DBs created by older versions
   const columns = database.prepare("PRAGMA table_info(product_mappings)").all().map((c) => c.name);
-  if (!columns.includes("dome_price_id")) {
-    database.exec("ALTER TABLE product_mappings ADD COLUMN dome_price_id TEXT;");
-    console.log("✓ Migration: added column dome_price_id");
+  for (const column of ["dome_price_id", "spec_hash", "offering_hash"]) {
+    if (!columns.includes(column)) {
+      database.exec(`ALTER TABLE product_mappings ADD COLUMN ${column} TEXT;`);
+      console.log(`✓ Migration: added column ${column}`);
+    }
   }
 
   console.log("✓ Database schema initialized");
@@ -141,11 +145,34 @@ export function clearDomeIds(leapId) {
     SET dome_specification_id = NULL,
         dome_offering_id = NULL,
         dome_price_id = NULL,
+        spec_hash = NULL,
+        offering_hash = NULL,
         last_updated = CURRENT_TIMESTAMP
     WHERE leap_id = ?
   `);
 
   const result = stmt.run(leapId);
+  closeDB();
+  return result;
+}
+
+/**
+ * Saves the fingerprint of the data last sent to DOME for the spec or the offering
+ * (column: "spec_hash" | "offering_hash"). Used to skip PATCHes when nothing changed.
+ */
+export function saveHash(leapId, column, hash) {
+  if (!["spec_hash", "offering_hash"].includes(column)) {
+    throw new Error(`saveHash: invalid column ${column}`);
+  }
+  const database = getDB();
+
+  const stmt = database.prepare(`
+    UPDATE product_mappings
+    SET ${column} = ?, last_updated = CURRENT_TIMESTAMP
+    WHERE leap_id = ?
+  `);
+
+  const result = stmt.run(hash, leapId);
   closeDB();
   return result;
 }

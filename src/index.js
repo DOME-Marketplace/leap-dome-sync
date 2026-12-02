@@ -39,10 +39,10 @@ if (!schedulerEnabled) {
     res.json({ status: "ok", sync: getSyncStatus() });
   });
 
-  // Manual sync
+  // Manual sync (?force=true: PATCH even products whose Leap data did not change)
   app.post("/sync", async (req, res) => {
     try {
-      const result = await runSync();
+      const result = await runSync({ force: req.query.force === "true" });
       res.json({ synced: result });
     } catch (e) {
       if (e instanceof SyncInProgressError) {
@@ -56,8 +56,10 @@ if (!schedulerEnabled) {
   // Start the scheduler
   initScheduler();
 
+  // /sync has no authentication: listen on localhost only unless configured otherwise
   const port = process.env.CONTROL_API_PORT || 3000;
-  app.listen(port, () => {
-    console.log(`Market sync running on port ${port}`);
+  const host = process.env.CONTROL_API_HOST || "127.0.0.1";
+  app.listen(port, host, () => {
+    console.log(`Market sync running on http://${host}:${port}`);
   });
 }

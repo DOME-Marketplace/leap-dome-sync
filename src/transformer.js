@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 // Base URL for Leap images with a relative path (overridable with DOME_IMAGE_BASE_URL)
 const DEFAULT_IMAGE_BASE_URL = "https://dome-marketplace-dev2.org/charging/media/assets/";
@@ -257,7 +257,7 @@ export function mapToProductSpecificationPatch(leapProduct) {
 
 /**
  * Leap product → DOME productOffering PATCH payload
- * Omitted: lifecycleStatus (only set on creation) and
+ * Omitted, because only set on creation: lifecycleStatus, validFor and
  * productOfferingPrice (the PATCH never touches the linked price)
  */
 export function mapToProductOfferingPatch(leapProduct) {
@@ -272,9 +272,29 @@ export function mapToProductOfferingPatch(leapProduct) {
     description: productData.description || "",
     version: "0.1",
     category: buildCategories(productData),
-    productOfferingTerm: OFFERING_TERMS,
-    validFor: {
-      startDateTime: new Date().toISOString()
-    }
+    productOfferingTerm: OFFERING_TERMS
   };
+}
+
+const sha256 = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/**
+ * Fingerprint of the productSpecification data sent to DOME.
+ * Characteristic IDs are random at every call, so they are left out.
+ * Includes the env-derived values (brand, image base URL), so a config change
+ * also triggers an update.
+ */
+export function specFingerprint(leapProduct) {
+  const payload = mapToProductSpecificationPatch(leapProduct);
+  return sha256({
+    ...payload,
+    productSpecCharacteristic: payload.productSpecCharacteristic.map(({ id, ...rest }) => rest)
+  });
+}
+
+/**
+ * Fingerprint of the productOffering data sent to DOME (includes the categories from env)
+ */
+export function offeringFingerprint(leapProduct) {
+  return sha256(mapToProductOfferingPatch(leapProduct));
 }
