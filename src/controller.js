@@ -1,30 +1,60 @@
 import { getLeapProducts } from "./services/leapMarketApi.js";
-import { getDomeProductOfferings, postDomeProduct, postDomeProductOffering, postProductOfferingPrice, patchProductSpecification, patchProductOffering } from "./services/domeMarketApi.js";
-import { mapToProductSpecificationPayload, mapToProductOfferingPayload, mapToProductSpecificationPatch, mapToNewProductOfferingPricePayload, mapToProductOfferingPatch } from "./transformer.js";
-import { saveMapping, saveDomeSpecificationId, saveDomeOfferingId, initializeSchema, getMappingByLeapId } from "./services/database.js";
+import { getDomeResource, postDomeProduct, postDomeProductOffering, postProductOfferingPrice, patchProductSpecification, patchProductOffering } from "./services/domeMarketApi.js";
+import { mapToProductSpecificationPayload, mapToProductOfferingPayload, mapToProductSpecificationPatch, mapToProductOfferingPatch, buildContactUsPricePayload } from "./transformer.js";
+import { saveMapping, saveDomeSpecificationId, saveDomeOfferingId, saveDomePriceId, clearDomeIds, initializeSchema, getMappingByLeapId } from "./services/database.js";
+import { logSyncError } from "./services/errorLog.js";
+
+// Stati Dome terminali: la risorsa non può tornare Launched/Active
+const TERMINAL_STATUSES = ["retired", "obsolete"];
+const isTerminal = (resource) => TERMINAL_STATUSES.includes(String(resource?.lifecycleStatus ?? "").toLowerCase());
 
 /**
- * Crea mappa dei prodotti Dome per id (per lookup veloce)
- * domeProducts: array di oggetti { offering, productSpecification, productOfferingPrice }
+ * Errore lanciato da runSync quando una sync è già in esecuzione
  */
-function buildDomeProductMap(domeProducts) {
-  const map = {};
-  for (const item of domeProducts) {
-    const p = item?.offering ?? item;
-    if (p?.id) {
-      map[p.id] = item;
-    }
+export class SyncInProgressError extends Error {
+  constructor(startedAt) {
+    super(`Sync già in corso (avviata alle ${startedAt})`);
+    this.name = "SyncInProgressError";
+    this.startedAt = startedAt;
   }
-  return map;
 }
 
-// Cache in-memory dei productOfferings arricchiti
-let domeOfferingsCache = [];
-export function getCachedDomeOfferings() {
-  return domeOfferingsCache;
+// Lock in-memory: valido solo con una singola istanza del servizio
+const syncState = {
+  inProgress: false,
+  lastStartedAt: null,
+  lastFinishedAt: null,
+  lastStatus: null, // "ok" | "error"
+  lastError: null
+};
+
+export function getSyncStatus() {
+  return { ...syncState };
 }
 
 export async function runSync() {
+  if (syncState.inProgress) {
+    throw new SyncInProgressError(syncState.lastStartedAt);
+  }
+
+  syncState.inProgress = true;
+  syncState.lastStartedAt = new Date().toISOString();
+  try {
+    const results = await doSync();
+    syncState.lastStatus = "ok";
+    syncState.lastError = null;
+    return results;
+  } catch (err) {
+    syncState.lastStatus = "error";
+    syncState.lastError = err.message;
+    throw err;
+  } finally {
+    syncState.inProgress = false;
+    syncState.lastFinishedAt = new Date().toISOString();
+  }
+}
+
+async function doSync() {
   console.log("▶ Inizio sincronizzazione...");
 
   // Inizializza schema del database (crea tabelle se non esistono)
@@ -35,42 +65,21 @@ export async function runSync() {
   const leapProducts = await getLeapProducts();
   console.log(`✓ Trovati ${leapProducts.length} prodotti da Leap`);
 
-  // Step 2: Leggi productOfferings arricchiti da Dome
-  console.log("\n📋 Step 2: Lettura productOfferings arricchiti da Dome...");
-  let domeOfferings = [];
-  try {
-    domeOfferings = await getDomeProductOfferings();
-    console.log(`✓ Trovati ${domeOfferings.length} productOfferings arricchiti nel catalogo Dome`);
-  } catch (err) {
-    console.warn(`⚠ Errore nel leggere productOfferings Dome: ${err.message}. Continuando con lista vuota.`);
-    domeOfferings = [];
-  }
-
-  // Salva in cache per riutilizzo futuro
-  domeOfferingsCache = domeOfferings;
-
-  const domeProductMap = buildDomeProductMap(domeOfferings);
-
-  // Step 3: Salva le associazioni nel database (anche con id nullo)
-  console.log("\n📋 Step 3: Salvataggio associazioni nel database...");
+  // Step 2: Salva le associazioni nel database (anche con id nullo)
+  console.log("\n📋 Step 2: Salvataggio associazioni nel database...");
   for (const lp of leapProducts) {
     if (!lp.id) {
       console.warn(`⚠ Prodotto Leap senza id, skippato`);
       continue;
     }
 
-    // Tenta di trovare un abbinamento nel catalogo Dome
-    // Attualmente non abbiamo una logica di matching: lasciamo dome_id = null
-    // Placeholder: potremmo cercare per nome, codice o altro nei future enhancements
-    let domeId = null;
-
-    // Salva l'associazione nel database (inserisce o aggiorna)
-    saveMapping(lp.id, domeId);
-    console.log(`  └─ Associazione iniziale: leap_id=${lp.id}, dome_id=${domeId}`);
+    // Nessuna logica di matching con prodotti Dome preesistenti: dome_id = null
+    saveMapping(lp.id, null);
+    console.log(`  └─ Associazione iniziale: leap_id=${lp.id}`);
   }
 
-  // Step 4: Ciclo di POST/PATCH su Dome
-  console.log("\n📋 Step 4: Sincronizzazione prodotti su Dome (POST spec → POST offering / PATCH spec → PATCH offering)...");
+  // Step 3: Per ogni prodotto verifica l'offering mappato su Dome, poi PATCH o POST
+  console.log("\n📋 Step 3: Sincronizzazione prodotti su Dome (verifica offering → PATCH / POST)...");
   const results = [];
 
   for (const p of leapProducts) {
@@ -80,179 +89,68 @@ export async function runSync() {
     }
 
     try {
-      // Recupera mapping attuale da DB
-      const existingMapping = getMappingByLeapId(p.id);
-      const existingDomeOfferingId = existingMapping?.dome_offering_id;
-      const existingDomeSpecId = existingMapping?.dome_specification_id;
+      let mapping = getMappingByLeapId(p.id);
+      const existingOfferingId = mapping?.dome_offering_id;
 
-      let domeOfferingId = existingDomeOfferingId;
-      let domeSpecId = existingDomeSpecId;
-      let specError = null;
-      let offeringError = null;
-
-      // Verifica se l'offering mappato esiste ancora tra quelli letti da Dome
-      let offeringStillExists = false;
-      if (existingDomeOfferingId && domeOfferings.length > 0) {
-        offeringStillExists = domeOfferings.some(item => {
-          const offering = item?.offering ?? item;
-          return offering?.id === existingDomeOfferingId;
-        });
+      // Verifica puntuale dell'offering mappato:
+      //   trovato → PATCH (o skip se Retired/Obsolete); 404 → ricreazione;
+      //   qualsiasi altro errore → skip (mai ricreare nel dubbio)
+      let existingOffering = null;
+      if (existingOfferingId) {
+        try {
+          existingOffering = await getDomeResource("productOffering", existingOfferingId);
+        } catch (err) {
+          logSyncError(`dome:getProductOffering leap_id=${p.id}`, err);
+          console.error(`  ✗ Verifica offering ${existingOfferingId} per ${p.id} fallita: ${err.message}. Prodotto saltato.`);
+          results.push({
+            leap_id: p.id,
+            status: "skipped",
+            operation: "CHECK",
+            dome_offering_id: existingOfferingId,
+            error: err.message
+          });
+          continue;
+        }
       }
 
-      // Se dome_offering_id esiste E l'offering esiste ancora su Dome → UPDATE: PATCH spec + POST nuovi price + PATCH offering
-      if (existingDomeOfferingId && offeringStillExists) {
-        console.log(`  ℹ Prodotto ${p.id} già mappato su Dome (spec=${existingDomeSpecId}, offering=${existingDomeOfferingId}), eseguendo PATCH...`);
-
-        try {
-          // PATCH productSpecification
-          const specPayload = mapToProductSpecificationPatch(p, existingDomeSpecId, process.env.DOME_COMPANY_ID);
-          const specResp = await patchProductSpecification(existingDomeSpecId, specPayload);
-          console.log(`  ✓ PATCH productSpecification per ${p.id}: successo`);
-        } catch (err) {
-          specError = err.message || err;
-          console.warn(`  ⚠ PATCH productSpecification per ${p.id} fallito: ${specError}`);
-        }
-
-        // POST nuovi productOfferingPrice (stratgia: crea nuovi price per bypassa immutabilità)
-        // e aggiungi i riferimenti al PATCH dell'offering
-        // Payload: modello custom "contact us" standard
-        let newPriceId = null;
-        try {
-          const pricePayload = {
-            name: "Contact us",
-            isBundle: true,
-            description: "Please contact us at networking@top-ix.org.\nWe will define a custom solution and create a commercial offer tailored for your needs.",
-            lifecycleStatus: "Active",
-            bundledPopRelationship: [],
-            priceType: "custom"
-          };
-          const priceResp = await postProductOfferingPrice(pricePayload);
-          newPriceId = priceResp?.id ?? priceResp?.data?.id;
-          if (newPriceId) {
-            console.log(`  ✓ POST nuovi productOfferingPrice per ${p.id}: ricevuto priceId ${newPriceId}`);
-          } else {
-            console.warn(`  ⚠ POST productOfferingPrice per ${p.id}: nessun ID ritornato`);
-          }
-        } catch (err) {
-          console.warn(`  ⚠ POST productOfferingPrice per ${p.id} fallito: ${err.message || err}. Continuando con PATCH offering...`);
-        }
-
-        try {
-          // PATCH productOffering (info generali: name, description, categories, terms, validFor)
-          // Se è stato creato un nuovo price, includiamo il suo riferimento
-          const offeringPayload = mapToProductOfferingPatch(p, existingDomeOfferingId, newPriceId);
-          const offeringResp = await patchProductOffering(existingDomeOfferingId, offeringPayload);
-          console.log(`  ✓ PATCH productOffering per ${p.id}: successo`);
-        } catch (err) {
-          offeringError = err.message || err;
-          console.warn(`  ⚠ PATCH productOffering per ${p.id} fallito: ${offeringError}`);
-        }
-
+      if (existingOffering && isTerminal(existingOffering)) {
+        // Offering ritirato su Dome: scelta deliberata, non si aggiorna né si ricrea
+        console.log(`  ⏸ Prodotto ${p.id}: offering ${existingOfferingId} in stato ${existingOffering.lifecycleStatus} su Dome. Escluso dalla sync.`);
         results.push({
           leap_id: p.id,
-          status: specError || offeringError ? "partial" : "ok",
-          dome_specification_id: domeSpecId,
-          dome_offering_id: domeOfferingId,
-          operation: "PATCH",
-          specError,
-          offeringError
+          status: "retired",
+          operation: "NONE",
+          dome_offering_id: existingOfferingId,
+          lifecycleStatus: existingOffering.lifecycleStatus
         });
-
-        console.log(`✓ Prodotto ${p.id} aggiornato su Dome (PATCH)`);
-
-      } else {
-        // Se dome_offering_id non esiste OU l'offering è stato rimosso da Dome → CREATE: POST spec, ricevi spec ID, poi POST offering con ref a spec
-        if (existingDomeOfferingId && !offeringStillExists) {
-          console.log(`  ⚠ Prodotto ${p.id} mappato su DB ma offering rimosso da Dome (offering=${existingDomeOfferingId}). Ricreazione...`);
-        } else {
-          console.log(`  ℹ Prodotto Leap ${p.id} nuovo: POST productSpecification...`);
-        }
-
-        try {
-          // Step 4a: POST productSpecification (senza id/href)
-          const specPayload = mapToProductSpecificationPayload(p);
-          const specResp = await postDomeProduct(specPayload);  // Nota: riusiamo postDomeProduct per spec
-          domeSpecId = specResp?.id ?? specResp?.data?.id;
-          
-          if (!domeSpecId) {
-            throw new Error("No specId returned from productSpecification POST");
-          }
-
-          console.log(`  ✓ POST productSpecification per ${p.id}: ricevuto specId ${domeSpecId}`);
-          
-          // Salva il dome_specification_id nel database (mapping progressivo)
-          saveDomeSpecificationId(p.id, domeSpecId);
-          console.log(`  └─ Salvato dome_specification_id nel DB: ${domeSpecId}`);
-
-          // Step 4b: Creazione productOfferingPrice (necessario prima del productOffering)
-          // Payload: modello custom "contact us" standard
-          const pricePayload = {
-            name: "Contact us",
-            isBundle: true,
-            description: "Please contact us at networking@top-ix.org.\nWe will define a custom solution and create a commercial offer tailored for your needs.",
-            lifecycleStatus: "Active",
-            bundledPopRelationship: [],
-            priceType: "custom"
-          };
-
-          let createdPrice = null;
-          try {
-            createdPrice = await postProductOfferingPrice(pricePayload);
-            console.log(`  ✓ productOfferingPrice creato: ${createdPrice?.id}`);
-          } catch (priceErr) {
-            console.warn(`  ⚠ Creazione productOfferingPrice fallita per ${p.id}: ${priceErr?.message || priceErr}`);
-          }
-
-          // Step 4c: POST productOffering (con riferimento alla spec e al productOfferingPrice appena creato)
-          const offeringPayload = mapToProductOfferingPayload(p, domeSpecId, specResp?.href ?? domeSpecId, createdPrice?.id);
-
-          const offeringResp = await postDomeProductOffering(offeringPayload);
-          domeOfferingId = offeringResp?.id ?? offeringResp?.data?.id;
-
-          if (!domeOfferingId) {
-            throw new Error("No domeOfferingId returned from productOffering POST");
-          }
-
-          console.log(`  ✓ POST productOffering per ${p.id}: ricevuto domeOfferingId ${domeOfferingId}`);
-
-          // Aggiorna la mappatura nel database con il dome_offering_id (mapping progressivo completato)
-          saveDomeOfferingId(p.id, domeOfferingId);
-          console.log(`  └─ Salvato dome_offering_id nel DB: ${domeOfferingId}`);
-          console.log(`  └─ Mappatura completa: leap_id=${p.id}, dome_specification_id=${domeSpecId}, dome_offering_id=${domeOfferingId}`);
-
-          results.push({
-            leap_id: p.id,
-            status: "ok",
-            dome_specification_id: domeSpecId,
-            dome_offering_id: domeOfferingId,
-            operation: "POST",
-            domeMarketResponse: offeringResp
-          });
-
-          console.log(`✓ Prodotto ${p.id} sincronizzato su Dome (POST spec + offering)`);
-
-        } catch (postErr) {
-          console.error(`✗ Errore POST prodotto ${p.id}:`, postErr.message);
-
-          results.push({
-            leap_id: p.id,
-            status: "error",
-            error: postErr.message,
-            dome_specification_id: domeSpecId,
-            operation: "POST",
-            dome_offering_id: null
-          });
-        }
+        continue;
       }
 
-    } catch (err) {
-      console.error(`✗ Errore generico sync prodotto ${p.id}:`, err.message);
+      if (existingOffering) {
+        results.push(await updateOnDome(p, mapping, existingOffering));
+        continue;
+      }
 
+      if (existingOfferingId) {
+        // Gli offering su Dome non vengono mai cancellati: un 404 significa ambiente ripulito.
+        // Si azzerano tutti gli ID e si ricrea da zero.
+        console.log(`  ⚠ Prodotto ${p.id}: offering ${existingOfferingId} non trovato su Dome (404). Reset mapping e ricreazione...`);
+        clearDomeIds(p.id);
+        mapping = getMappingByLeapId(p.id);
+      } else if (mapping?.dome_specification_id || mapping?.dome_price_id) {
+        console.log(`  ℹ Prodotto Leap ${p.id}: creazione precedente incompleta, ripresa...`);
+      } else {
+        console.log(`  ℹ Prodotto Leap ${p.id} nuovo: creazione su Dome...`);
+      }
+      results.push(await createOnDome(p, mapping));
+
+    } catch (err) {
+      logSyncError(`sync leap_id=${p.id}`, err);
+      console.error(`✗ Errore generico sync prodotto ${p.id}:`, err.message);
       results.push({
         leap_id: p.id,
         status: "error",
-        error: err.message,
-        dome_id: null
+        error: err.message
       });
     }
   }
@@ -261,3 +159,162 @@ export async function runSync() {
   return results;
 }
 
+/**
+ * Prodotto già presente su Dome: PATCH productSpecification + PATCH productOffering.
+ * Il productOfferingPrice non viene toccato: resta quello già collegato all'offering.
+ */
+async function updateOnDome(p, mapping, existingOffering) {
+  const specId = mapping.dome_specification_id;
+  const offeringId = mapping.dome_offering_id;
+  let specError = null;
+  let offeringError = null;
+
+  console.log(`  ℹ Prodotto ${p.id} già mappato su Dome (spec=${specId}, offering=${offeringId}), eseguendo PATCH...`);
+
+  // Backfill dome_price_id per mapping creati prima che venisse salvato
+  if (!mapping.dome_price_id) {
+    const linkedPrices = Array.isArray(existingOffering.productOfferingPrice) ? existingOffering.productOfferingPrice : [];
+    if (linkedPrices.length > 1) {
+      console.warn(`  ⚠ Offering ${offeringId} ha ${linkedPrices.length} productOfferingPrice collegati: salvo il primo`);
+    }
+    const linkedPriceId = linkedPrices[0]?.id;
+    if (linkedPriceId) {
+      saveDomePriceId(p.id, linkedPriceId);
+      console.log(`  └─ Salvato dome_price_id (da offering esistente): ${linkedPriceId}`);
+    }
+  }
+
+  try {
+    const specPayload = mapToProductSpecificationPatch(p);
+    await patchProductSpecification(specId, specPayload);
+    console.log(`  ✓ PATCH productSpecification per ${p.id}: successo`);
+  } catch (err) {
+    specError = err.message || String(err);
+    logSyncError(`dome:patchProductSpecification leap_id=${p.id}`, err);
+    console.warn(`  ⚠ PATCH productSpecification per ${p.id} fallito: ${specError}`);
+  }
+
+  try {
+    const offeringPayload = mapToProductOfferingPatch(p);
+    await patchProductOffering(offeringId, offeringPayload);
+    console.log(`  ✓ PATCH productOffering per ${p.id}: successo`);
+  } catch (err) {
+    offeringError = err.message || String(err);
+    logSyncError(`dome:patchProductOffering leap_id=${p.id}`, err);
+    console.warn(`  ⚠ PATCH productOffering per ${p.id} fallito: ${offeringError}`);
+  }
+
+  console.log(`✓ Prodotto ${p.id} aggiornato su Dome (PATCH)`);
+
+  return {
+    leap_id: p.id,
+    status: specError || offeringError ? "partial" : "ok",
+    dome_specification_id: specId,
+    dome_offering_id: offeringId,
+    operation: "PATCH",
+    specError,
+    offeringError
+  };
+}
+
+/**
+ * Verifica se una risorsa creata in un tentativo precedente (mai collegata a un offering)
+ * è riutilizzabile. Ritorna la risorsa, oppure null se va creata di nuovo (404 o stato terminale).
+ * Altri errori vengono rilanciati: il prodotto verrà saltato.
+ */
+async function findReusable(resourceType, id, leapId) {
+  if (!id) return null;
+  const resource = await getDomeResource(resourceType, id);
+  if (!resource) {
+    console.log(`  └─ ${resourceType} ${id} non trovato su Dome (404): verrà creato di nuovo`);
+    return null;
+  }
+  if (isTerminal(resource)) {
+    console.log(`  └─ ${resourceType} ${id} in stato ${resource.lifecycleStatus}: verrà creato di nuovo`);
+    return null;
+  }
+  console.log(`  └─ Riuso ${resourceType} ${id} da tentativo precedente per ${leapId}`);
+  return resource;
+}
+
+/**
+ * Crea il prodotto su Dome: spec → price → offering.
+ * Se un tentativo precedente si è interrotto, riusa spec e price già creati
+ * (mai collegati a un offering), così da non lasciare risorse orfane a ogni ciclo.
+ * Gli ID vengono salvati nel DB man mano che vengono creati.
+ */
+async function createOnDome(p, mapping) {
+  let specId = null;
+
+  try {
+    // productSpecification: riuso (+ PATCH con dati Leap aggiornati) o POST
+    let specHref;
+    const reusableSpec = await findReusable("productSpecification", mapping?.dome_specification_id, p.id);
+    if (reusableSpec) {
+      specId = reusableSpec.id;
+      specHref = reusableSpec.href ?? specId;
+      await patchProductSpecification(specId, mapToProductSpecificationPatch(p));
+      console.log(`  ✓ PATCH productSpecification riusata per ${p.id}: ${specId}`);
+    } else {
+      const specResp = await postDomeProduct(mapToProductSpecificationPayload(p));
+      specId = specResp?.id ?? specResp?.data?.id;
+      if (!specId) {
+        throw new Error("No specId returned from productSpecification POST");
+      }
+      specHref = specResp?.href ?? specId;
+      console.log(`  ✓ POST productSpecification per ${p.id}: ricevuto specId ${specId}`);
+      saveDomeSpecificationId(p.id, specId);
+      console.log(`  └─ Salvato dome_specification_id nel DB: ${specId}`);
+    }
+
+    // productOfferingPrice: riuso (solo se mai collegato a un offering) o POST
+    let priceId;
+    const reusablePrice = await findReusable("productOfferingPrice", mapping?.dome_price_id, p.id);
+    if (reusablePrice) {
+      priceId = reusablePrice.id;
+    } else {
+      const priceResp = await postProductOfferingPrice(buildContactUsPricePayload());
+      priceId = priceResp?.id ?? priceResp?.data?.id;
+      if (!priceId) {
+        throw new Error("No priceId returned from productOfferingPrice POST");
+      }
+      console.log(`  ✓ productOfferingPrice creato: ${priceId}`);
+      saveDomePriceId(p.id, priceId);
+    }
+
+    // productOffering (riferimento a spec e price)
+    const offeringPayload = mapToProductOfferingPayload(p, specId, specHref, priceId);
+    const offeringResp = await postDomeProductOffering(offeringPayload);
+    const offeringId = offeringResp?.id ?? offeringResp?.data?.id;
+    if (!offeringId) {
+      throw new Error("No domeOfferingId returned from productOffering POST");
+    }
+    console.log(`  ✓ POST productOffering per ${p.id}: ricevuto domeOfferingId ${offeringId}`);
+    saveDomeOfferingId(p.id, offeringId);
+    console.log(`  └─ Mappatura completa: leap_id=${p.id}, spec=${specId}, price=${priceId}, offering=${offeringId}`);
+
+    console.log(`✓ Prodotto ${p.id} sincronizzato su Dome (spec + price + offering)`);
+
+    return {
+      leap_id: p.id,
+      status: "ok",
+      dome_specification_id: specId,
+      dome_offering_id: offeringId,
+      operation: "POST",
+      reused: { specification: !!reusableSpec, price: !!reusablePrice },
+      domeMarketResponse: offeringResp
+    };
+
+  } catch (err) {
+    logSyncError(`dome:create leap_id=${p.id}`, err);
+    console.error(`✗ Errore creazione prodotto ${p.id}:`, err.message);
+    return {
+      leap_id: p.id,
+      status: "error",
+      error: err.message,
+      dome_specification_id: specId,
+      operation: "POST",
+      dome_offering_id: null
+    };
+  }
+}

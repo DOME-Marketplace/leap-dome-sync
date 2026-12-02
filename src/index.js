@@ -1,7 +1,7 @@
 import express from "express";
 import dotenv from "dotenv";
 import { initScheduler } from "./scheduler.js";
-import { runSync } from "./controller.js";
+import { runSync, getSyncStatus, SyncInProgressError } from "./controller.js";
 
 dotenv.config();
 
@@ -25,11 +25,10 @@ if (!schedulerEnabled) {
 
 } else {
   const app = express();
-  app.use(express.json());
 
   // Health check
   app.get("/health", (req, res) => {
-    res.json({ status: "ok" });
+    res.json({ status: "ok", sync: getSyncStatus() });
   });
 
   // Sync manuale
@@ -38,6 +37,9 @@ if (!schedulerEnabled) {
       const result = await runSync();
       res.json({ synced: result });
     } catch (e) {
+      if (e instanceof SyncInProgressError) {
+        return res.status(409).json({ error: e.message, startedAt: e.startedAt });
+      }
       console.error("Errore durante sync:", e);
       res.status(500).json({ error: e.message });
     }

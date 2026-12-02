@@ -1,0 +1,17 @@
+# Segreti e configurazione locale
+.env
+.env.*
+!.env.example
+
+# Dati runtime (montati come volumi)
+data/
+logs/
+
+# Dipendenze e tooling locale
+node_modules/
+.git/
+.vscode/
+*.log
+Dockerfile
+.dockerignore
+compose*.yml

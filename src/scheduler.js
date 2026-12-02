@@ -1,5 +1,5 @@
 import cron from "node-cron";
-import { runSync } from "./controller.js";
+import { runSync, SyncInProgressError } from "./controller.js";
 
 export function initScheduler() {
   const pattern = process.env.SCHEDULER_PATTERN || "*/10 * * * *";
@@ -10,6 +10,10 @@ export function initScheduler() {
     try {
       await runSync();
     } catch (err) {
+      if (err instanceof SyncInProgressError) {
+        console.log(`⏭  Scheduler: ${err.message}, ciclo saltato.`);
+        return;
+      }
       console.error("Errore nello scheduler durante runSync:", err);
     }
   });

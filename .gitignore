@@ -49,3 +49,5 @@ Thumbs.db
 *.wmv
 
 data/sync.db*
+# Log errori sync
+logs/

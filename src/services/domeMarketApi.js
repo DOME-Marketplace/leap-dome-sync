@@ -1,40 +1,41 @@
 import axios from "axios";
 import { getValidToken } from "./tokenManager.js";
 
-// Base header used in all requests
-// const BASE_HEADERS = { "X-Inertia": "true" };
-const BASE_HEADERS = { };
-
-// Build headers; include authentication headers (Authorization, X-Organization)
-// only when includeAuth is true. This avoids sending undefined values.
-function buildHeaders(includeAuth = false, includeInertia = false) {
-  const h = { ...BASE_HEADERS };
-  if (includeAuth && process.env.DOME_TOKEN) {
+/**
+ * Header di autenticazione (Authorization, X-Organization), inclusi solo se configurati
+ */
+function buildAuthHeaders() {
+  const h = {};
+  if (process.env.DOME_TOKEN) {
     h.Authorization = `Bearer ${process.env.DOME_TOKEN}`;
   }
-  if (includeAuth && process.env.DOME_ORGANIZATION) {
+  if (process.env.DOME_ORGANIZATION) {
     h["X-Organization"] = process.env.DOME_ORGANIZATION;
-  }
-  if (includeInertia) {
-    h["X-Inertia"] = true;
   }
   return h;
 }
 
 /**
- * Wrapper per POST/PATCH: assicura token valido prima della richiesta
- * Se il token è scaduto, lo refresha automaticamente
+ * Base URL Dome (es. https://dome-marketplace-sbx.org/catalog)
+ */
+function getBaseUrl() {
+  const base = process.env.DOME_MARKET_URL;
+  if (!base) throw new Error("DOME_MARKET_URL non configurato");
+  return base;
+}
+
+/**
+ * Esegue fn; su 401 tenta il refresh del token e riprova una volta
  */
 async function withTokenRefresh(fn) {
   try {
     return await fn();
   } catch (err) {
-    // Se errore 401 (Unauthorized), refresha token e riprova
     if (err?.response?.status === 401) {
       console.log("⚠ Ricevuto 401 Unauthorized, tentativo di refresh token...");
       try {
-        await getValidToken(); // Refresha il token
-        return await fn(); // Riprova con il nuovo token
+        await getValidToken();
+        return await fn();
       } catch (refreshErr) {
         console.error("✗ Refresh token fallito:", refreshErr.message);
         throw refreshErr;
@@ -45,200 +46,87 @@ async function withTokenRefresh(fn) {
 }
 
 /**
- * Post un prodotto su Dome (productSpecification)
+ * POST/PATCH autenticato verso Dome, con log di URL e payload (mai degli header)
+ * path: percorso relativo al base URL (es. "/productSpecification")
  */
-export async function postDomeProduct(tmfProduct) {
-  const url = process.env.DOME_MARKET_URL + "/productSpecification";
+async function sendToDome(method, path, payload) {
+  const url = `${getBaseUrl()}${path}`;
 
   return withTokenRefresh(async () => {
-    // Build headers including authentication and organization
-    const hdrs = buildHeaders(true, false);
+    console.log(`${method.toUpperCase()} to Dome URL:`, url);
+    console.log(`${method.toUpperCase()} payload:`, JSON.stringify(payload, null, 2));
 
-    // Log payload, url and headers to help debugging before doing the POST
-    try {
-      console.log("POST to Dome URL:", url);
-      console.log("POST payload (tmfProduct):", JSON.stringify(tmfProduct, null, 2));
-    } catch (logErr) {
-      // Defensive: if circular refs exist in payload, fallback to basic log
-      console.log("POST to Dome URL:", url);
-      console.log("POST payload (tmfProduct):", tmfProduct);
-    }
-
-    const res = await axios.post(url, tmfProduct, { headers: hdrs });
+    // Header ricostruiti a ogni tentativo: dopo un refresh contengono il nuovo token
+    const res = await axios.request({ method, url, data: payload, headers: buildAuthHeaders() });
     return res.data;
   });
 }
 
 /**
- * POST productOfferingPrice su Dome
- * POST {{BaseURL}}/productOfferingPrice
+ * POST productSpecification
  */
-export async function postProductOfferingPrice(pricePayload) {
-  const base = process.env.DOME_MARKET_URL;
-  if (!base) throw new Error("DOME_MARKET_URL non configurato");
-  const url = `${base}/productOfferingPrice`;
-
-  return withTokenRefresh(async () => {
-    const hdrs = buildHeaders(true, false);
-    try {
-      console.log("POST to Dome URL (productOfferingPrice):", url);
-      console.log("POST payload (productOfferingPrice):", JSON.stringify(pricePayload, null, 2));
-    } catch (logErr) {
-      console.log("POST to Dome URL (productOfferingPrice):", url);
-      console.log("POST payload (productOfferingPrice):", pricePayload);
-    }
-
-    const res = await axios.post(url, pricePayload, { headers: hdrs });
-    return res.data;
-  });
+export function postDomeProduct(payload) {
+  return sendToDome("post", "/productSpecification", payload);
 }
 
 /**
- * Post a productOffering su Dome
- * POST {{BaseURL}}/catalog/{{CatalogID}}/productOffering
+ * POST productOfferingPrice
  */
-export async function postDomeProductOffering(productOffering) {
-  const base = process.env.DOME_MARKET_URL;
+export function postProductOfferingPrice(payload) {
+  return sendToDome("post", "/productOfferingPrice", payload);
+}
+
+/**
+ * POST productOffering nel catalogo configurato (DOME_CATALOG_ID)
+ */
+export function postDomeProductOffering(payload) {
   const catalogId = process.env.DOME_CATALOG_ID;
-  if (!base || !catalogId) throw new Error("DOME_MARKET_URL o DOME_CATALOG_ID non configurati");
-  const url = `${base}/catalog/${catalogId}/productOffering`;
-
-  return withTokenRefresh(async () => {
-    const hdrs = buildHeaders(true, false);
-    try {
-      console.log("POST to Dome URL (productOffering):", url);
-      console.log("POST payload (productOffering):", JSON.stringify(productOffering, null, 2));
-    } catch (logErr) {
-      console.log("POST to Dome URL (productOffering):", url);
-      console.log("POST payload (productOffering):", productOffering);
-    }
-    const res = await axios.post(url, productOffering, { headers: hdrs });
-    return res.data;
-  });
+  if (!catalogId) throw new Error("DOME_CATALOG_ID non configurato");
+  return sendToDome("post", `/catalog/${catalogId}/productOffering`, payload);
 }
 
 /**
- * Recupera la lista dei productOffering dal catalogo Dome e arricchisce
- * ciascun offering con productSpecification e productOfferingPrice (dettagli)
- * Restituisce un array di oggetti: { offering, productSpecification, productOfferingPrice: [] }
+ * PATCH productSpecification per id/href (es. urn:ngsi-ld:product-specification:...)
  */
-export async function getDomeProductOfferings({ lifecycleStatus = "Launched", limit = 100, offset = 0 } = {}) {
-  const base = process.env.DOME_MARKET_URL;
-  const catalogId = process.env.DOME_CATALOG_ID;
-
-  if (!base || !catalogId) {
-    throw new Error("DOME_MARKET_URL o DOME_CATALOG_ID non configurati");
-  }
-
-  const url = `${base}/catalog/${catalogId}/productOffering?lifecycleStatus=${encodeURIComponent(lifecycleStatus)}&limit=${limit}&offset=${offset}`;
-
-  return withTokenRefresh(async () => {
-    const res = await axios.get(url, { headers: buildHeaders() });
-    const offerings = Array.isArray(res?.data) ? res.data : [];
-    console.log(`Dome: trovati ${offerings.length} productOfferings (offset=${offset}, limit=${limit})`);
-
-    // Per ogni offering, recupera productSpecification e productOfferingPrice
-    const enriched = await Promise.all(offerings.map(async (off) => {
-      let productSpecification = null;
-      let productOfferingPrice = [];
-
-      // productSpecification
-      try {
-        const specHref = off?.productSpecification?.href ?? off?.productSpecification?.id;
-        if (specHref) {
-          const specUrl = `${base}/productSpecification/${specHref}`;
-          const r = await axios.get(specUrl, { headers: buildHeaders() });
-          productSpecification = r?.data ?? null;
-        }
-      } catch (e) {
-        console.warn(`Impossibile caricare productSpecification per offering ${off?.id}:`, e?.message ?? e);
-        productSpecification = null;
-      }
-
-      // productOfferingPrice (può essere array)
-      try {
-        const prices = Array.isArray(off?.productOfferingPrice) ? off.productOfferingPrice : [];
-        const pricePromises = prices.map(async (p) => {
-          try {
-            const priceHref = p?.href ?? p?.id;
-            if (!priceHref) return null;
-            const priceUrl = `${base}/productOfferingPrice/${priceHref}`;
-            const rr = await axios.get(priceUrl, { headers: buildHeaders() });
-            return rr?.data ?? null;
-          } catch (err) {
-            console.warn(`Impossibile caricare productOfferingPrice ${p?.id ?? p?.href}:`, err?.message ?? err);
-            return null;
-          }
-        });
-
-        const priceResults = await Promise.all(pricePromises);
-        productOfferingPrice = priceResults.filter(Boolean);
-      } catch (e) {
-        console.warn(`Errore fetching prices per offering ${off?.id}:`, e?.message ?? e);
-        productOfferingPrice = [];
-      }
-
-      return {
-        offering: off,
-        productSpecification,
-        productOfferingPrice
-      };
-    }));
-
-    return enriched;
-  });
+export function patchProductSpecification(specId, payload) {
+  if (!specId) throw new Error("specId mancante per patchProductSpecification");
+  return sendToDome("patch", `/productSpecification/${specId}`, payload);
 }
 
 /**
- * PATCH productSpecification by href/id
- * specHref: the href or id segment (e.g. urn:ngsi-ld:product-specification:...)
- * payload: object to send as patch body
+ * PATCH productOffering per id/href (es. urn:ngsi-ld:product-offering:...)
  */
-export async function patchProductSpecification(specHref, payload) {
-  const base = process.env.DOME_MARKET_URL;
-  if (!base || !specHref) throw new Error("Missing base URL or specHref for patchProductSpecification");
-
-  const url = `${base}/productSpecification/${specHref}`;
-
-  return withTokenRefresh(async () => {
-    const hdrs = buildHeaders(true);
-    
-    try {
-      console.log("PATCH to Dome URL (productSpecification):", url);
-      console.log("PATCH headers:", JSON.stringify(hdrs, null, 2));
-      console.log("PATCH payload (productSpecification):", JSON.stringify(payload, null, 2));
-    } catch (logErr) {
-      console.log("PATCH to Dome URL (productSpecification):", url);
-      console.log("PATCH headers:", hdrs);
-      console.log("PATCH payload (productSpecification):", payload);
-    }
-
-    const res = await axios.patch(url, payload, { headers: hdrs });
-    return res.data;
-  });
+export function patchProductOffering(offeringId, payload) {
+  if (!offeringId) throw new Error("offeringId mancante per patchProductOffering");
+  return sendToDome("patch", `/productOffering/${offeringId}`, payload);
 }
 
 /**
- * PATCH productOffering by href/id
- * offeringHref: the href or id segment (e.g. urn:ngsi-ld:product-offering:...)
- * payload: object to send as patch body
+ * Recupera una risorsa Dome per id/href (productOffering, productSpecification, productOfferingPrice).
+ * Ritorna la risorsa se esiste, null se Dome risponde 404.
+ * Qualsiasi altro errore (5xx, timeout, 401 dopo refresh, risposta non valida) viene rilanciato:
+ * il chiamante non deve mai interpretarlo come "risorsa inesistente".
  */
-export async function patchProductOffering(offeringHref, payload) {
-  const base = process.env.DOME_MARKET_URL;
-  if (!base || !offeringHref) throw new Error("Missing base URL or offeringHref for patchProductOffering");
-
-  const url = `${base}/productOffering/${offeringHref}`;
+export async function getDomeResource(resourceType, id) {
+  if (!resourceType || !id) throw new Error("resourceType o id mancanti per getDomeResource");
+  const url = `${getBaseUrl()}/${resourceType}/${id}`;
 
   return withTokenRefresh(async () => {
-    const hdrs = buildHeaders(true);
+    let res;
     try {
-      console.log("PATCH to Dome URL (productOffering):", url);
-      console.log("PATCH payload (productOffering):", JSON.stringify(payload, null, 2));
-    } catch (logErr) {
-      console.log("PATCH to Dome URL (productOffering):", url);
-      console.log("PATCH payload (productOffering):", payload);
+      res = await axios.get(url, { headers: buildAuthHeaders() });
+    } catch (err) {
+      if (err?.response?.status === 404) return null;
+      throw err;
     }
-    const res = await axios.patch(url, payload, { headers: hdrs });
+
+    // Una risposta senza id (es. pagina HTML con status 200) è un errore, non un "non trovato"
+    if (!res?.data || typeof res.data !== "object" || !res.data.id) {
+      const err = new Error(`Risposta inattesa da Dome per ${resourceType} ${id}`);
+      err.response = res;
+      err.config = res?.config;
+      throw err;
+    }
     return res.data;
   });
 }
