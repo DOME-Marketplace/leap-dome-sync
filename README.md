@@ -66,12 +66,13 @@ Copy `.env.example` to `.env` and fill in the values. The configuration is valid
 | `DOME_MARKET_URL` | yes | DOME API base URL (e.g. `https://dome-marketplace-sbx.org/catalog`) |
 | `DOME_CATALOG_ID` | yes | DOME catalog where offerings are created (`urn:ngsi-ld:catalog:…`) |
 | `DOME_COMPANY_ID` | yes | Seller organization (`urn:ngsi-ld:organization:…`) |
-| `DOME_TOKEN` | yes | DOME JWT (see [DOME token](#dome-token)) |
+| `DOME_VERIFIER_URL` | yes | DOME verifier issuer URL (see [Authentication](#authentication)) |
+| `DOME_LEAR_CREDENTIAL_MACHINE_TOKEN` | yes | LEARCredentialMachine JWT |
+| `DOME_LEAR_CREDENTIAL_MACHINE_PRIVATE_KEY` | yes | P-256 private key of the machine `did:key` (hex, PEM or JWK) |
 | `DOME_ORGANIZATION` | recommended | Value of the `X-Organization` header (e.g. `VATIT-…`) |
 | `DOME_COMPANY_NAME` | recommended | Brand of the product specifications |
 | `DOME_CATEGORIES` | no | Offering categories: comma-separated UUIDs or a JSON array |
 | `DOME_IMAGE_BASE_URL` | no | Base URL for Leap images with a relative path |
-| `DOME_REFRESH_TOKEN` | no | Not used yet |
 | `SCHEDULER_ENABLED` | no | `false` = single sync and exit (default `true`) |
 | `SCHEDULER_PATTERN` | no | Cron expression (default `*/10 * * * *`) |
 | `CONTROL_API_PORT` | no | HTTP port (default `3000`) |
@@ -79,9 +80,13 @@ Copy `.env.example` to `.env` and fill in the values. The configuration is valid
 | `DB_PATH` | no | SQLite DB path (default `data/sync.db`) |
 | `LOG_DIR` | no | Error log folder (default `logs/`) |
 
-### DOME token
+### Authentication
 
-For now the token has to be extracted manually from the JWT obtained by logging in to the DOME platform and put in `DOME_TOKEN`. The automatic refresh on 401 is not reliable.
+The service authenticates to DOME with a **LEARCredentialMachine** (a Verifiable Credential issued to the organization's machine) and the machine's private key: they are exchanged at the DOME verifier for a 15-minute access token, renewed automatically. No human login is needed.
+
+At startup the service checks that the key belongs to the credential, that the credential is valid and grants the powers needed to publish products (`ProductOffering`: `Create`, `Update`), and warns 30 days before it expires. If a check fails it does not start.
+
+Details, flow and the reusable module: [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
 
 ## Running
 
@@ -149,12 +154,13 @@ src/
   scheduler.js          cron job
   controller.js         sync logic (check, PATCH, POST, lock)
   transformer.js        Leap → DOME TM Forum payload mapping
+  lib/
+    domeAuth.js         DOME machine-to-machine authentication (reusable, no dependencies)
   services/
     leapMarketApi.js    Leap catalog reading (Inertia)
     domeMarketApi.js    DOME API calls
     database.js         SQLite (Leap ↔ DOME mapping)
     errorLog.js         error log file
-    tokenManager.js     DOME token refresh
 ```
 
 ## Known limitations
@@ -163,4 +169,4 @@ src/
 - **Manual edits on DOME** are not detected by change detection: see `POST /sync?force=true`.
 - **One GET per mapped product** at every cycle, to detect wiped or retired offerings.
 - **Products removed from Leap**: they are not retired on DOME (in sandbox/dev the platform cleans up periodically).
-- **Token refresh**: see [DOME token](#dome-token).
+- **Credential renewal**: the machine credential lasts about one year and must be renewed by the issuer (startup warning 30 days before).

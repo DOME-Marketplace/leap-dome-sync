@@ -1,14 +1,28 @@
 import axios from "axios";
-import { getValidToken } from "./tokenManager.js";
+import { createDomeAuth } from "../lib/domeAuth.js";
+
+let auth = null;
 
 /**
- * Authentication headers (Authorization, X-Organization), included only if configured
+ * DOME authenticator (LEARCredentialMachine → access token), created on first use
+ * from the environment
  */
-function buildAuthHeaders() {
-  const h = {};
-  if (process.env.DOME_TOKEN) {
-    h.Authorization = `Bearer ${process.env.DOME_TOKEN}`;
+function getAuth() {
+  if (!auth) {
+    auth = createDomeAuth({
+      verifierUrl: process.env.DOME_VERIFIER_URL,
+      credential: process.env.DOME_LEAR_CREDENTIAL_MACHINE_TOKEN,
+      privateKey: process.env.DOME_LEAR_CREDENTIAL_MACHINE_PRIVATE_KEY
+    });
   }
+  return auth;
+}
+
+/**
+ * Request headers: Bearer access token, plus X-Organization if configured
+ */
+async function buildAuthHeaders() {
+  const h = await getAuth().getAuthHeaders();
   if (process.env.DOME_ORGANIZATION) {
     h["X-Organization"] = process.env.DOME_ORGANIZATION;
   }
@@ -25,23 +39,16 @@ function getBaseUrl() {
 }
 
 /**
- * Runs fn; on 401 tries to refresh the token and retries once
+ * Runs fn(headers); on 401 drops the cached token, gets a new one and retries once
  */
-async function withTokenRefresh(fn) {
+async function withAuth(fn) {
   try {
-    return await fn();
+    return await fn(await buildAuthHeaders());
   } catch (err) {
-    if (err?.response?.status === 401) {
-      console.log("⚠ Got 401 Unauthorized, trying to refresh the token...");
-      try {
-        await getValidToken();
-        return await fn();
-      } catch (refreshErr) {
-        console.error("✗ Token refresh failed:", refreshErr.message);
-        throw refreshErr;
-      }
-    }
-    throw err;
+    if (err?.response?.status !== 401) throw err;
+    console.log("⚠ Got 401 Unauthorized from DOME, renewing the access token and retrying...");
+    getAuth().invalidate();
+    return fn(await buildAuthHeaders());
   }
 }
 
@@ -52,12 +59,11 @@ async function withTokenRefresh(fn) {
 async function sendToDome(method, path, payload) {
   const url = `${getBaseUrl()}${path}`;
 
-  return withTokenRefresh(async () => {
-    console.log(`${method.toUpperCase()} to DOME URL:`, url);
-    console.log(`${method.toUpperCase()} payload:`, JSON.stringify(payload, null, 2));
+  console.log(`${method.toUpperCase()} to DOME URL:`, url);
+  console.log(`${method.toUpperCase()} payload:`, JSON.stringify(payload, null, 2));
 
-    // Headers rebuilt on every attempt: after a refresh they carry the new token
-    const res = await axios.request({ method, url, data: payload, headers: buildAuthHeaders() });
+  return withAuth(async (headers) => {
+    const res = await axios.request({ method, url, data: payload, headers });
     return res.data;
   });
 }
@@ -111,10 +117,10 @@ export async function getDomeResource(resourceType, id) {
   if (!resourceType || !id) throw new Error("resourceType or id missing for getDomeResource");
   const url = `${getBaseUrl()}/${resourceType}/${id}`;
 
-  return withTokenRefresh(async () => {
+  return withAuth(async (headers) => {
     let res;
     try {
-      res = await axios.get(url, { headers: buildAuthHeaders() });
+      res = await axios.get(url, { headers });
     } catch (err) {
       if (err?.response?.status === 404) return null;
       throw err;

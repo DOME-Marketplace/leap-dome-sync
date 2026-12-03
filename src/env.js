@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import cron from "node-cron";
+import { checkCredentialPowers, inspectMachineCredential, PRODUCT_CATALOG_POWERS } from "./lib/domeAuth.js";
+
+const CREDENTIAL_EXPIRY_WARNING_DAYS = 30;
 
 /**
  * Validates the environment variables at startup.
@@ -31,7 +34,18 @@ export function validateEnv(env = process.env) {
   requireUrl("DOME_MARKET_URL");
   requireVar("DOME_CATALOG_ID", "e.g. urn:ngsi-ld:catalog:<uuid>");
   requireVar("DOME_COMPANY_ID", "e.g. urn:ngsi-ld:organization:<uuid>, used as the Seller relatedParty");
-  requireVar("DOME_TOKEN", "DOME access JWT, required for POST/PATCH");
+
+  // DOME machine-to-machine authentication (see docs/AUTHENTICATION.md)
+  requireUrl("DOME_VERIFIER_URL");
+  requireVar("DOME_LEAR_CREDENTIAL_MACHINE_TOKEN", "LEARCredentialMachine JWT");
+  requireVar("DOME_LEAR_CREDENTIAL_MACHINE_PRIVATE_KEY", "P-256 private key of the machine did:key");
+  if (isSet("DOME_LEAR_CREDENTIAL_MACHINE_TOKEN") && isSet("DOME_LEAR_CREDENTIAL_MACHINE_PRIVATE_KEY")) {
+    checkMachineCredential(env, errors, warnings);
+  }
+
+  for (const name of ["DOME_TOKEN", "DOME_REFRESH_TOKEN"]) {
+    if (isSet(name)) warnings.push(`${name} is no longer used (replaced by the machine credential): it can be removed`);
+  }
 
   if (!isSet("DOME_ORGANIZATION")) {
     warnings.push("DOME_ORGANIZATION not set: the X-Organization header will not be sent");
@@ -86,4 +100,46 @@ export function validateEnv(env = process.env) {
   }
 
   return { errors, warnings };
+}
+
+/**
+ * Checks the LEARCredentialMachine and its private key offline: format, key
+ * match, required powers, validity period (errors) and upcoming expiry (warning)
+ */
+function checkMachineCredential(env, errors, warnings) {
+  let info;
+  try {
+    info = inspectMachineCredential({
+      credential: env.DOME_LEAR_CREDENTIAL_MACHINE_TOKEN,
+      privateKey: env.DOME_LEAR_CREDENTIAL_MACHINE_PRIVATE_KEY
+    });
+  } catch (e) {
+    errors.push(`DOME machine credential: ${e.message}`);
+    return;
+  }
+
+  if (!info.keyMatches) {
+    errors.push(`DOME_LEAR_CREDENTIAL_MACHINE_PRIVATE_KEY does not belong to the credential subject ${info.did}`);
+  }
+
+  const { missing } = checkCredentialPowers({ power: info.power, required: PRODUCT_CATALOG_POWERS });
+  for (const m of missing) {
+    errors.push(
+      `DOME machine credential lacks the power ${m.function} (${m.action.join(", ")}) needed to publish products: ` +
+        "ask the issuer for a credential that includes it (see docs/AUTHENTICATION.md#permissions)"
+    );
+  }
+
+  const now = Date.now();
+  if (info.notBefore && now < info.notBefore.getTime()) {
+    errors.push(`DOME machine credential is not valid yet (from ${info.notBefore.toISOString()})`);
+  }
+  if (info.expiresAt) {
+    const daysLeft = Math.floor((info.expiresAt.getTime() - now) / 86400000);
+    if (daysLeft < 0) {
+      errors.push(`DOME machine credential expired on ${info.expiresAt.toISOString()}`);
+    } else if (daysLeft < CREDENTIAL_EXPIRY_WARNING_DAYS) {
+      warnings.push(`DOME machine credential expires in ${daysLeft} days (${info.expiresAt.toISOString()}): ask for its renewal`);
+    }
+  }
 }
